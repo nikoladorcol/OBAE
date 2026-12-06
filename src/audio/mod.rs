@@ -1137,9 +1137,36 @@ fn build_output_stream(
             }
             RtMode::Scrub { speed } => {
                 let sp = *speed;
+                let live_lp = shared.live_loop_enabled.load(Ordering::Relaxed);
+                let live_s = shared.live_sel_start.load(Ordering::Relaxed);
+                let live_e = shared.live_sel_end.load(Ordering::Relaxed);
+                let active_loop = if live_lp && live_e > live_s {
+                    Some((live_s as f64, live_e as f64))
+                } else if live_lp && g.content_end > 0 {
+                    Some((0.0, g.content_end as f64))
+                } else {
+                    None
+                };
+
+                // Clamp starting position into loop bounds when Loop is enabled
+                if let Some((ls, le)) = active_loop {
+                    if sp >= 0.0 && (rt.pos_f < ls || rt.pos_f >= le) {
+                        rt.pos_f = ls;
+                    } else if sp < 0.0 && (rt.pos_f <= ls || rt.pos_f > le) {
+                        rt.pos_f = (le - 1.0).max(ls);
+                    }
+                }
+
                 let sample = g.sample_mix_interp_raw(rt.pos_f, 0);
                 rt.pos_f += step * (sp as f64);
-                if rt.pos_f < 0.0 {
+
+                if let Some((ls, le)) = active_loop {
+                    if sp >= 0.0 && rt.pos_f >= le {
+                        rt.pos_f = ls;
+                    } else if sp < 0.0 && rt.pos_f < ls {
+                        rt.pos_f = (le - 1.0).max(ls);
+                    }
+                } else if rt.pos_f < 0.0 {
                     rt.pos_f = 0.0;
                     rt.mode = RtMode::Stopped;
                     shared

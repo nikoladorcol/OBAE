@@ -120,6 +120,12 @@ pub struct ObaeApp {
     /// automatically backed up as a fast 96 kbps MP3 with a random filename inside
     /// `<OBAE_dir>/BACKUP/<d-m-y>/`.
     cliplist_backup_enabled: bool,
+    /// Writes a small marker to the OS text clipboard on Copy/Cut so egui-winit always
+    /// dispatches `Event::Paste` on Cmd/Ctrl+V even if the OS clipboard was previously empty.
+    sync_os_clipboard_marker: bool,
+    /// Unsaved project exit confirmation modal state.
+    show_exit_confirm_dialog: bool,
+    allow_close_confirmed: bool,
 }
 
 impl ObaeApp {
@@ -189,6 +195,9 @@ impl ObaeApp {
             selected_input_dev,
             input_monitor: false,
             cliplist_backup_enabled,
+            sync_os_clipboard_marker: false,
+            show_exit_confirm_dialog: false,
+            allow_close_confirmed: false,
         }
     }
 
@@ -1156,7 +1165,7 @@ impl ObaeApp {
         });
     }
 
-    fn save_project_dialog(&mut self, save_as: bool) {
+    fn save_project_dialog(&mut self, save_as: bool) -> bool {
         let target_path = if !save_as {
             self.project.project_file.clone()
         } else {
@@ -1176,10 +1185,14 @@ impl ObaeApp {
                 path.set_extension("obae");
             }
             match self.project.save_project(&path) {
-                Ok(saved_file) => self.set_status(format!("Saved project: {}", saved_file.display())),
+                Ok(saved_file) => {
+                    self.set_status(format!("Saved project: {}", saved_file.display()));
+                    return true;
+                }
                 Err(e) => self.set_status(format!("Save error: {}", e)),
             }
         }
+        false
     }
 
     fn open_project_dialog(&mut self) {
@@ -1561,14 +1574,28 @@ impl ObaeApp {
                 }
             }
             QepShortcut::Cut => {
+                let lbl = self.project.selected_tracks_label();
+                let multi = self.project.active_selected_tracks().len() > 1;
                 if self.project.cut_selection() {
+                    self.sync_os_clipboard_marker = true;
                     self.sync_graph();
-                    self.set_status("Cut selection (with micro-crossfade)");
+                    if multi {
+                        self.set_status(format!("Cut selection on {} (with micro-crossfade)", lbl));
+                    } else {
+                        self.set_status("Cut selection (with micro-crossfade)");
+                    }
                 }
             }
             QepShortcut::Copy => {
+                let lbl = self.project.selected_tracks_label();
+                let multi = self.project.active_selected_tracks().len() > 1;
                 if self.project.copy_selection() {
-                    self.set_status("Copied selection");
+                    self.sync_os_clipboard_marker = true;
+                    if multi {
+                        self.set_status(format!("Copied selection ({})", lbl));
+                    } else {
+                        self.set_status("Copied selection");
+                    }
                 }
             }
             QepShortcut::Paste => {
@@ -1586,21 +1613,44 @@ impl ObaeApp {
                         "Deleted {} selected automation point(s)",
                         deleted_auto
                     ));
-                } else if self.project.ripple_delete_selection() {
-                    self.sync_graph();
-                    self.set_status("Deleted selection (ripple + micro-crossfade)");
+                } else {
+                    let lbl = self.project.selected_tracks_label();
+                    let multi = self.project.active_selected_tracks().len() > 1;
+                    if self.project.ripple_delete_selection() {
+                        self.sync_graph();
+                        if multi {
+                            self.set_status(format!(
+                                "Deleted selection on {} (ripple + micro-crossfade)",
+                                lbl
+                            ));
+                        } else {
+                            self.set_status("Deleted selection (ripple + micro-crossfade)");
+                        }
+                    }
                 }
             }
             QepShortcut::Erase => {
+                let lbl = self.project.selected_tracks_label();
+                let multi = self.project.active_selected_tracks().len() > 1;
                 if self.project.erase_selection() {
                     self.sync_graph();
-                    self.set_status("Erased selection (replaced with silence)");
+                    if multi {
+                        self.set_status(format!("Erased selection on {} (replaced with silence)", lbl));
+                    } else {
+                        self.set_status("Erased selection (replaced with silence)");
+                    }
                 }
             }
             QepShortcut::CropBoth => {
+                let lbl = self.project.selected_tracks_label();
+                let multi = self.project.active_selected_tracks().len() > 1;
                 if self.project.crop_both_selection() {
                     self.sync_graph();
-                    self.set_status("Cropped to selection");
+                    if multi {
+                        self.set_status(format!("Cropped {} to selection", lbl));
+                    } else {
+                        self.set_status("Cropped to selection");
+                    }
                 }
             }
             QepShortcut::SelectCurrentClip => {
@@ -1656,7 +1706,9 @@ impl ObaeApp {
                 self.set_status("New empty project (2 tracks, add up to 6)");
             }
             QepShortcut::OpenProject => self.open_project_dialog(),
-            QepShortcut::SaveProject => self.save_project_dialog(false),
+            QepShortcut::SaveProject => {
+                let _ = self.save_project_dialog(false);
+            }
         }
     }
 
@@ -1678,6 +1730,20 @@ impl eframe::App for ObaeApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        {
+            static HOOK_QUIT: std::sync::Once = std::sync::Once::new();
+            HOOK_QUIT.call_once(route_macos_quit_menu_to_window_close);
+        }
+
+        // Intercept window close / Quit when project has unsaved changes
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.project.modified && !self.allow_close_confirmed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.show_exit_confirm_dialog = true;
+            }
+        }
+
         // Keep dynamic loop & selection bounds synced lock-free into the RT audio thread every frame!
         self.engine.shared.sync_live_loop(&self.project);
 
@@ -1799,9 +1865,13 @@ impl eframe::App for ObaeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
 
-        // 2. Collect and execute 1-to-1 QEP keyboard shortcuts
-        for sc in collect_shortcuts(ctx) {
-            self.handle_shortcut(sc);
+        // 2. Collect and execute 1-to-1 QEP keyboard shortcuts (paused while exit confirmation modal is open)
+        if !self.show_exit_confirm_dialog {
+            for sc in collect_shortcuts(ctx) {
+                self.handle_shortcut(sc);
+            }
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_exit_confirm_dialog = false;
         }
 
         // 3. Top Menu Bar
@@ -2916,7 +2986,10 @@ impl eframe::App for ObaeApp {
                 TimelineAction::Seek(s) => {
                     self.engine.send(TransportCommand::Seek(s));
                 }
-                TimelineAction::GraphChanged => self.sync_graph(),
+                TimelineAction::GraphChanged => {
+                    self.project.modified = true;
+                    self.sync_graph();
+                }
                 TimelineAction::RoutingChanged => {
                     self.engine.sync_routing(&self.project);
                     if let Some(err) = self.engine.last_error.take() {
@@ -3121,8 +3194,14 @@ impl eframe::App for ObaeApp {
             }
         }
 
-        // 8. Modals (Audio Settings, Normalize, Go To Time, Shortcuts Reference)
+        // 8. Modals (Audio Settings, Normalize, Go To Time, Shortcuts Reference, Exit Confirm)
         self.draw_dialogs(ctx);
+
+        // Ensure OS text clipboard is non-empty after Copy/Cut so egui-winit always dispatches Event::Paste on Cmd/Ctrl+V
+        if self.sync_os_clipboard_marker {
+            self.sync_os_clipboard_marker = false;
+            ctx.copy_text("OBAE Audio Clip".to_string());
+        }
     }
 }
 
@@ -3632,6 +3711,103 @@ impl ObaeApp {
         if self.show_user_guide {
             draw_user_guide_window(ctx, &mut self.show_user_guide, &mut self.user_guide_section);
         }
+
+        if self.show_exit_confirm_dialog {
+            // Subtle dim backdrop so the unsaved-changes confirmation stands out clearly
+            let screen_rect = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("obae_exit_confirm_backdrop"))
+                .order(egui::Order::Middle)
+                .fixed_pos(screen_rect.min)
+                .show(ctx, |ui| {
+                    let resp = ui.allocate_response(screen_rect.size(), egui::Sense::click());
+                    ui.painter().rect_filled(
+                        screen_rect,
+                        Rounding::ZERO,
+                        Color32::from_rgba_unmultiplied(6, 9, 14, 155),
+                    );
+                    let _ = resp;
+                });
+
+            let mut do_save_and_quit = false;
+            let mut do_discard_and_quit = false;
+            let mut do_cancel = false;
+
+            egui::Window::new("Unsaved Project Changes")
+                .order(egui::Order::Foreground)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(390.0)
+                .show(ctx, |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Project \"{}\" has unsaved changes.",
+                            self.project.name
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(Color32::from_rgb(245, 248, 255)),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Do you want to save your project before exiting OBAE?")
+                            .size(12.0)
+                            .color(Color32::from_rgb(190, 202, 218)),
+                    );
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Save & Quit")
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                )
+                                .fill(Color32::from_rgb(35, 118, 72)),
+                            )
+                            .clicked()
+                        {
+                            do_save_and_quit = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Discard & Quit")
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                )
+                                .fill(Color32::from_rgb(168, 44, 44)),
+                            )
+                            .clicked()
+                        {
+                            do_discard_and_quit = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            do_cancel = true;
+                        }
+                    });
+                    ui.add_space(2.0);
+                });
+
+            if do_save_and_quit {
+                if self.save_project_dialog(false) {
+                    self.stop_all();
+                    self.allow_close_confirmed = true;
+                    self.show_exit_confirm_dialog = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            } else if do_discard_and_quit {
+                self.stop_all();
+                self.allow_close_confirmed = true;
+                self.show_exit_confirm_dialog = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if do_cancel {
+                self.show_exit_confirm_dialog = false;
+            }
+        }
     }
 }
 
@@ -3940,6 +4116,75 @@ fn spawn_cliplist_backup(buffer: Arc<AudioBuffer>) {
             }
         }
     });
+}
+
+/// On macOS, winit's default `Quit (⌘Q)` menu item invokes `NSApplication.terminate:`,
+/// which exits immediately without firing `WindowEvent::CloseRequested`.
+/// Rebinding that menu item's action to `performClose:` (targeted at the responder chain)
+/// routes both `⌘Q` and `OBAE → Quit` through `windowShouldClose:` → `close_requested()`,
+/// so our Unsaved Project Changes dialog catches `⌘Q`, `⌘W`, and clicking the red close button!
+#[cfg(target_os = "macos")]
+fn route_macos_quit_menu_to_window_close() {
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    unsafe {
+        let msg_ptr: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_isize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_ptr_isize: unsafe extern "C" fn(*mut c_void, *mut c_void, isize) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_void_ptr: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+            std::mem::transmute(objc_msgSend as *const ());
+
+        let ns_app_cls = objc_getClass(b"NSApplication\0".as_ptr() as *const c_char);
+        if ns_app_cls.is_null() {
+            return;
+        }
+        let app = msg_ptr(ns_app_cls, sel_registerName(b"sharedApplication\0".as_ptr() as *const c_char));
+        if app.is_null() {
+            return;
+        }
+        let main_menu = msg_ptr(app, sel_registerName(b"mainMenu\0".as_ptr() as *const c_char));
+        if main_menu.is_null() {
+            return;
+        }
+        let sel_count = sel_registerName(b"numberOfItems\0".as_ptr() as *const c_char);
+        let sel_item_at = sel_registerName(b"itemAtIndex:\0".as_ptr() as *const c_char);
+        let sel_submenu = sel_registerName(b"submenu\0".as_ptr() as *const c_char);
+        let sel_action = sel_registerName(b"action\0".as_ptr() as *const c_char);
+        let sel_set_action = sel_registerName(b"setAction:\0".as_ptr() as *const c_char);
+        let sel_set_target = sel_registerName(b"setTarget:\0".as_ptr() as *const c_char);
+        let sel_terminate = sel_registerName(b"terminate:\0".as_ptr() as *const c_char);
+        let sel_perform_close = sel_registerName(b"performClose:\0".as_ptr() as *const c_char);
+
+        if msg_isize(main_menu, sel_count) <= 0 {
+            return;
+        }
+        let app_menu_item = msg_ptr_isize(main_menu, sel_item_at, 0);
+        if app_menu_item.is_null() {
+            return;
+        }
+        let app_submenu = msg_ptr(app_menu_item, sel_submenu);
+        if app_submenu.is_null() {
+            return;
+        }
+        let n = msg_isize(app_submenu, sel_count);
+        for idx in 0..n {
+            let item = msg_ptr_isize(app_submenu, sel_item_at, idx);
+            if !item.is_null() && msg_ptr(item, sel_action) == sel_terminate {
+                msg_void_ptr(item, sel_set_target, std::ptr::null_mut());
+                msg_void_ptr(item, sel_set_action, sel_perform_close);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

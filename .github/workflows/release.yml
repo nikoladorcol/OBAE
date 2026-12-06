@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0-beta)"
+        description: "Release tag (e.g. v1.0.1-beta)"
         required: true
-        default: "v1.0.0-beta"
+        default: "v1.0.1-beta"
 
 permissions:
   contents: write
@@ -36,7 +36,8 @@ jobs:
           cp target/release/obae dist/OBAE.app/Contents/MacOS/obae
           chmod +x dist/OBAE.app/Contents/MacOS/obae
           cp assets/OBAE.icns dist/OBAE.app/Contents/Resources/OBAE.icns
-          cat <<'EOF' > dist/OBAE.app/Contents/Info.plist
+          VER="${TAG#v}"
+          cat <<EOF > dist/OBAE.app/Contents/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -48,9 +49,9 @@ jobs:
               <key>CFBundleIdentifier</key>
               <string>rs.radiobeograd.obae</string>
               <key>CFBundleVersion</key>
-              <string>1.0.0-beta</string>
+              <string>${VER}</string>
               <key>CFBundleShortVersionString</key>
-              <string>1.0-beta</string>
+              <string>${VER}</string>
               <key>CFBundleExecutable</key>
               <string>obae</string>
               <key>CFBundleIconFile</key>

@@ -76,8 +76,8 @@ pub struct Project {
     pub master_mute: bool,
     pub normalize_target_db: f32,
 
-    // Clipboard (audio buffer + automation slice)
-    pub clipboard: Option<(Arc<AudioBuffer>, AutomationCurve)>,
+    // Clipboard: one or more (relative_track_offset, audio buffer, automation slice)
+    pub clipboard: Option<Vec<(usize, Arc<AudioBuffer>, AutomationCurve)>>,
 
     // Undo / Redo (up to 100 operations as in QEP)
     undo_stack: Vec<ProjectSnapshot>,
@@ -378,6 +378,7 @@ impl Project {
             source_path,
         });
         self.selected_clip_list_id = Some(id);
+        self.modified = true;
         id
     }
 
@@ -467,6 +468,20 @@ impl Project {
             return;
         }
         self.push_undo();
+        self.insert_buffer_on_track_raw(track_idx, pos, buffer, name, true);
+    }
+
+    fn insert_buffer_on_track_raw(
+        &mut self,
+        track_idx: usize,
+        pos: u64,
+        buffer: Arc<AudioBuffer>,
+        name: String,
+        sync_other_tracks: bool,
+    ) {
+        if track_idx >= self.tracks.len() || buffer.is_empty() {
+            return;
+        }
 
         let len = buffer.len();
         let mut insert_pos = pos;
@@ -492,9 +507,11 @@ impl Project {
         // If Sync is ON or Snap is OFF and we're inserting into existing material, split & shift right
         if is_synced {
             self.split_and_shift_track_right(track_idx, insert_pos, len);
-            for t in 0..num_tracks {
-                if t != track_idx && self.tracks[t].sync {
-                    self.shift_synced_clips_right(t, insert_pos, len);
+            if sync_other_tracks {
+                for t in 0..num_tracks {
+                    if t != track_idx && self.tracks[t].sync {
+                        self.shift_synced_clips_right(t, insert_pos, len);
+                    }
                 }
             }
         } else {
@@ -578,25 +595,28 @@ impl Project {
     // -------------------------------------------------------------------------
 
     /// **Ripple Delete (`Ctrl+Del` / `Backspace`)**:
-    /// Deletes `[start, end)` on focused track, pulls everything right leftward,
+    /// Deletes `[start, end)` on ALL selected tracks, pulls everything right leftward,
     /// AND applies an automatic micro-crossfade at the splice point!
-    /// Also shifts synced tracks if Sync is ON.
+    /// Also shifts any other non-selected synced tracks if any target track has Sync ON.
     pub fn ripple_delete_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection_range() else {
             return false;
         };
         self.push_undo();
-        let t = self.focused_track;
+        let targets = self.active_selected_tracks();
         let delta = end - start;
         let xfade = self.micro_crossfade_samples();
 
-        self.ripple_delete_on_track_raw(t, start, end, xfade);
+        for &ti in &targets {
+            self.ripple_delete_on_track_raw(ti, start, end, xfade);
+        }
 
-        // Sync other synced tracks
-        let num_tracks = self.tracks.len();
-        if self.tracks[t].sync {
+        // Sync other non-selected synced tracks if any target track has Sync ON
+        let any_target_synced = targets.iter().any(|&ti| self.tracks[ti].sync);
+        if any_target_synced {
+            let num_tracks = self.tracks.len();
             for other in 0..num_tracks {
-                if other != t && self.tracks[other].sync {
+                if !targets.contains(&other) && self.tracks[other].sync {
                     for c in &mut self.tracks[other].clips {
                         if c.timeline_start >= start {
                             c.timeline_start = c.timeline_start.saturating_sub(delta);
@@ -704,14 +724,16 @@ impl Project {
         self.tracks[track_idx].automation.ripple_delete(start, end);
     }
 
-    /// **Erase (`Ctrl+E`)**: Removes audio inside selection leaving silence (no shifting).
+    /// **Erase (`Ctrl+E`)**: Removes audio inside selection on ALL selected tracks leaving silence (no shifting).
     pub fn erase_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection_range() else {
             return false;
         };
         self.push_undo();
-        let t = self.focused_track;
-        self.clear_range_on_track_raw(t, start, end);
+        let targets = self.active_selected_tracks();
+        for ti in targets {
+            self.clear_range_on_track_raw(ti, start, end);
+        }
         true
     }
 
@@ -759,58 +781,106 @@ impl Project {
         }
     }
 
-    /// **Copy (`Cmd/Ctrl+C`)**: Copies focused track selection into clipboard.
+    /// **Copy (`Cmd/Ctrl+C`)**: Copies selection on all selected track(s) into clipboard.
     pub fn copy_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection_range() else {
             return false;
         };
-        let buf = self.render_track_range(self.focused_track, start, end, false, "Clipboard");
-        let mut auto = self.tracks[self.focused_track].automation.clone();
-        auto.crop(start, end);
-        self.clipboard = Some((Arc::new(buf), auto));
+        let targets = self.active_selected_tracks();
+        let base_t = targets.first().copied().unwrap_or(self.focused_track);
+        let mut items = Vec::with_capacity(targets.len());
+        for ti in targets {
+            let buf = self.render_track_range(ti, start, end, false, "Clipboard");
+            let mut auto = self.tracks[ti].automation.clone();
+            auto.crop(start, end);
+            items.push((ti - base_t, Arc::new(buf), auto));
+        }
+        if items.is_empty() {
+            return false;
+        }
+        self.clipboard = Some(items);
         true
     }
 
-    /// **Paste (`Cmd/Ctrl+V`)**: Inserts clipboard at playhead on focused track.
+    /// **Paste (`Cmd/Ctrl+V`)**: Inserts clipboard at playhead onto focused track (and subsequent tracks for multi-track clipboard).
     pub fn paste_at_playhead(&mut self) -> bool {
-        let Some((buf, _auto)) = self.clipboard.clone() else {
+        let Some(items) = self.clipboard.clone() else {
             return false;
         };
+        if items.is_empty() {
+            return false;
+        }
         let pos = self.playhead;
-        let t = self.focused_track;
-        self.insert_buffer_on_track(t, pos, buf.clone(), "Paste".to_string());
-        self.playhead = pos + buf.len();
+        let base_t = self.focused_track;
+        let num_tracks = self.tracks.len();
+        let max_len = items.iter().map(|(_, b, _)| b.len()).max().unwrap_or(0);
+        if max_len == 0 {
+            return false;
+        }
+
+        if items.len() == 1 {
+            let (_, buf, _) = &items[0];
+            self.insert_buffer_on_track(base_t, pos, buf.clone(), "Paste".to_string());
+        } else {
+            self.push_undo();
+            let mut pasted_tracks = Vec::new();
+            for (rel_t, buf, _) in &items {
+                let target_t = base_t + *rel_t;
+                if target_t < num_tracks && !buf.is_empty() {
+                    self.insert_buffer_on_track_raw(
+                        target_t,
+                        pos,
+                        buf.clone(),
+                        "Paste".to_string(),
+                        false,
+                    );
+                    pasted_tracks.push(target_t);
+                }
+            }
+            // Shift any remaining non-pasted synced tracks once if any pasted track has Sync ON
+            let any_synced = pasted_tracks.iter().any(|&ti| self.tracks[ti].sync);
+            if any_synced {
+                for other in 0..num_tracks {
+                    if !pasted_tracks.contains(&other) && self.tracks[other].sync {
+                        self.shift_synced_clips_right(other, pos, max_len);
+                    }
+                }
+            }
+        }
+        self.playhead = pos + max_len;
         true
     }
 
-    /// **Crop Both (`Ctrl+T`)**: Removes everything before `start` and after `end` on focused track,
+    /// **Crop Both (`Ctrl+T`)**: Removes everything before `start` and after `end` on ALL selected tracks,
     /// moving the kept selection to `0`.
     pub fn crop_both_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection_range() else {
             return false;
         };
         self.push_undo();
-        let t = self.focused_track;
-        let existing = std::mem::take(&mut self.tracks[t].clips);
-        let mut kept = Vec::new();
-        for c in existing {
-            if c.timeline_end() <= start || c.timeline_start >= end {
-                continue;
+        let targets = self.active_selected_tracks();
+        for t in targets {
+            let existing = std::mem::take(&mut self.tracks[t].clips);
+            let mut kept = Vec::new();
+            for c in existing {
+                if c.timeline_end() <= start || c.timeline_start >= end {
+                    continue;
+                }
+                let clip_s = c.timeline_start.max(start);
+                let clip_e = c.timeline_end().min(end);
+                if clip_e > clip_s {
+                    let offset_delta = clip_s - c.timeline_start;
+                    let mut nc = c;
+                    nc.timeline_start = clip_s - start;
+                    nc.source_offset += offset_delta;
+                    nc.length = clip_e - clip_s;
+                    kept.push(nc);
+                }
             }
-            let clip_s = c.timeline_start.max(start);
-            let clip_e = c.timeline_end().min(end);
-            if clip_e > clip_s {
-                let offset_delta = clip_s - c.timeline_start;
-                let mut nc = c;
-                nc.timeline_start = clip_s - start;
-                nc.source_offset += offset_delta;
-                nc.length = clip_e - clip_s;
-                kept.push(nc);
-            }
+            self.tracks[t].clips = kept;
+            self.tracks[t].sort_clips();
+            self.tracks[t].automation.crop(start, end);
         }
-        self.tracks[t].clips = kept;
-        self.tracks[t].sort_clips();
-        self.tracks[t].automation.crop(start, end);
 
         let new_len = end - start;
         self.playhead = 0;
@@ -3072,5 +3142,58 @@ mod tests {
         // Full Undo restores original raw clip
         assert!(proj.undo());
         assert!(proj.tracks[0].slm.enabled);
+    }
+
+    #[test]
+    fn test_multi_track_select_all_delete_erase_crop_and_clipboard() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        proj.add_track(); // 3 tracks total
+        let tone1 = Arc::new(AudioBuffer::new(1, "T1".into(), sr, vec![0.4; 48000], None));
+        let tone2 = Arc::new(AudioBuffer::new(2, "T2".into(), sr, vec![0.5; 48000], None));
+        let tone3 = Arc::new(AudioBuffer::new(3, "T3".into(), sr, vec![0.6; 48000], None));
+
+        proj.insert_buffer_on_track(0, 0, tone1, "Clip1".into());
+        proj.insert_buffer_on_track(1, 12000, tone2, "Clip2".into());
+        proj.insert_buffer_on_track(2, 24000, tone3, "Clip3".into());
+        assert!(proj.modified);
+
+        // 1. Select all tracks + Cmd+A + Delete -> deletes clips from ALL tracks in 1 Undo step!
+        proj.select_all_tracks();
+        proj.select_all_on_track();
+        assert_eq!(proj.selection_range(), Some((0, 72000)));
+        assert!(proj.ripple_delete_selection());
+        assert!(proj.tracks[0].clips.is_empty());
+        assert!(proj.tracks[1].clips.is_empty());
+        assert!(proj.tracks[2].clips.is_empty());
+
+        // Single Undo restores all 3 tracks!
+        assert!(proj.undo());
+        assert_eq!(proj.tracks[0].clips.len(), 1);
+        assert_eq!(proj.tracks[1].clips.len(), 1);
+        assert_eq!(proj.tracks[2].clips.len(), 1);
+
+        // 2. Mouse drag across Track 0..=1 -> Erase clears range on Track 0 and Track 1, leaves Track 2 intact
+        proj.select_track_range(0, 1);
+        proj.sel_start = 12000;
+        proj.sel_end = 36000;
+        assert!(proj.erase_selection());
+        assert_eq!(proj.tracks[0].clips.len(), 2); // split around [12000, 36000)
+        assert_eq!(proj.tracks[1].clips.len(), 1); // right remainder [36000, 60000)
+        assert_eq!(proj.tracks[2].clips.len(), 1); // untouched!
+        assert_eq!(proj.tracks[2].clips[0].timeline_start, 24000);
+        assert!(proj.undo());
+
+        // 3. Multi-track Copy & Paste across Track 0..=1
+        proj.select_track_range(0, 1);
+        proj.sel_start = 12000;
+        proj.sel_end = 24000;
+        assert!(proj.copy_selection());
+        proj.focused_track = 0;
+        proj.playhead = 80000;
+        assert!(proj.paste_at_playhead());
+        assert_eq!(proj.tracks[0].end_sample(), 92000);
+        assert_eq!(proj.tracks[1].end_sample(), 92000);
+        assert_eq!(proj.playhead, 92000);
     }
 }

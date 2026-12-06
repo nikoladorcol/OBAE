@@ -475,13 +475,28 @@ mod platform {
             let _ = ready_tx.send(Ok(fmt.sample_rate));
 
             let mut stereo_buf: Vec<(f32, f32)> = Vec::with_capacity(4096);
+            let mut silence_buf: Vec<(f32, f32)> = Vec::with_capacity(4096);
+            let mut rec_start: Option<std::time::Instant> = None;
+            let mut rec_pushed: u64 = 0;
+            let sr_f = fmt.sample_rate.max(1) as f64;
+            let gap_tol = (fmt.sample_rate as u64 / 20).max(256); // 50 ms jitter tolerance
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let _ = WaitForSingleObject(sample_event, 40);
+                let _ = WaitForSingleObject(sample_event, 15);
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
 
+                let rec_now = shared.recording_active.load(Ordering::Relaxed);
+                if !rec_now {
+                    rec_start = None;
+                    rec_pushed = 0;
+                } else if rec_start.is_none() {
+                    rec_start = Some(std::time::Instant::now());
+                    rec_pushed = 0;
+                }
+
+                let mut got_packet = false;
                 loop {
                     let next_frames = match capture.GetNextPacketSize() {
                         Ok(n) => n,
@@ -490,6 +505,7 @@ mod platform {
                     if next_frames == 0 {
                         break;
                     }
+                    got_packet = true;
 
                     let mut data_ptr: *mut u8 = std::ptr::null_mut();
                     let mut num_frames: u32 = 0;
@@ -571,7 +587,43 @@ mod platform {
                     }
 
                     let _ = capture.ReleaseBuffer(num_frames);
+
+                    // If WASAPI was silent/stalled before this packet arrived while recording,
+                    // pad the exact elapsed silence first so audio lands right at the Playhead!
+                    if let Some(t0) = rec_start {
+                        let expected = (t0.elapsed().as_secs_f64() * sr_f).round() as u64;
+                        let target_before = expected.saturating_sub(nf as u64);
+                        if target_before > rec_pushed + gap_tol {
+                            let pad = (target_before - rec_pushed)
+                                .min(fmt.sample_rate as u64 * 2) as usize;
+                            silence_buf.clear();
+                            silence_buf.resize(pad, (0.0, 0.0));
+                            push_loopback_stereo_frames(&shared, &rec_txs, &silence_buf);
+                            rec_pushed += pad as u64;
+                        }
+                    }
+
                     push_loopback_stereo_frames(&shared, &rec_txs, &stereo_buf);
+                    if rec_start.is_some() {
+                        rec_pushed += nf as u64;
+                    }
+                }
+
+                // While recording with NO system audio playing, Windows WASAPI stops firing
+                // sample_event — synthesize exact real-time silence frames so the red waveform
+                // and Playhead march together 1:1 from the very first millisecond!
+                if !got_packet {
+                    if let Some(t0) = rec_start {
+                        let expected = (t0.elapsed().as_secs_f64() * sr_f).round() as u64;
+                        if expected > rec_pushed {
+                            let need = (expected - rec_pushed)
+                                .min((fmt.sample_rate as u64 / 5).max(512)) as usize;
+                            silence_buf.clear();
+                            silence_buf.resize(need, (0.0, 0.0));
+                            push_loopback_stereo_frames(&shared, &rec_txs, &silence_buf);
+                            rec_pushed += need as u64;
+                        }
+                    }
                 }
             }
 
@@ -593,8 +645,10 @@ mod platform {
     use super::{push_loopback_stereo_frames, RecTxArray};
     use crate::audio::SharedAudioState;
     use std::ffi::{c_char, c_void};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
 
     type AudioObjectID = u32;
     type AudioDeviceIOProcID = *mut c_void;
@@ -761,9 +815,27 @@ mod platform {
     type FnCreateProcessTap = unsafe extern "C" fn(ObjcId, *mut AudioObjectID) -> OSStatus;
     type FnDestroyProcessTap = unsafe extern "C" fn(AudioObjectID) -> OSStatus;
 
+    struct TapSync {
+        base: Instant,
+        /// Nanoseconds since `base` when `tap_io_proc` last ran (0 = not yet).
+        last_io_ns: AtomicU64,
+        /// Nanoseconds since `base` when current recording started (0 = not recording).
+        rec_start_ns: AtomicU64,
+        /// Frames pushed during current recording take (by io_proc or silence pumper).
+        rec_pushed: AtomicU64,
+        stop: AtomicBool,
+    }
+
+    impl TapSync {
+        fn now_ns(&self) -> u64 {
+            (self.base.elapsed().as_nanos() as u64).max(1)
+        }
+    }
+
     struct TapCallbackCtx {
         shared: Arc<SharedAudioState>,
         rec_txs: RecTxArray,
+        sync: Arc<TapSync>,
         non_interleaved: bool,
     }
 
@@ -780,6 +852,9 @@ mod platform {
             return 0;
         }
         let ctx = &*(in_client_data as *const TapCallbackCtx);
+        let now_ns = ctx.sync.now_ns();
+        ctx.sync.last_io_ns.store(now_ns, Ordering::Relaxed);
+
         let abl = &*in_input_data;
         let num_bufs = abl.number_buffers as usize;
         if num_bufs == 0 {
@@ -823,7 +898,24 @@ mod platform {
         }
 
         if !stereo.is_empty() {
+            let rec_on = ctx.shared.recording_active.load(Ordering::Relaxed);
+            if rec_on {
+                let _ = ctx.sync.rec_start_ns.compare_exchange(
+                    0,
+                    now_ns,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            } else {
+                ctx.sync.rec_start_ns.store(0, Ordering::Relaxed);
+                ctx.sync.rec_pushed.store(0, Ordering::Relaxed);
+            }
             push_loopback_stereo_frames(&ctx.shared, &ctx.rec_txs, &stereo);
+            if rec_on {
+                ctx.sync
+                    .rec_pushed
+                    .fetch_add(stereo.len() as u64, Ordering::Relaxed);
+            }
         }
         0
     }
@@ -843,6 +935,8 @@ mod platform {
         agg_dev_id: AudioObjectID,
         io_proc_id: AudioDeviceIOProcID,
         ctx_ptr: *mut TapCallbackCtx,
+        sync: Arc<TapSync>,
+        pumper_thread: Option<JoinHandle<()>>,
         destroy_tap_fn: Option<FnDestroyProcessTap>,
         pub sample_rate: u32,
     }
@@ -1079,9 +1173,18 @@ mod platform {
                 let non_interleaved =
                     got_fmt && (asbd.format_flags & K_AUDIO_FORMAT_FLAG_IS_NON_INTERLEAVED) != 0;
 
+                let sync = Arc::new(TapSync {
+                    base: Instant::now(),
+                    last_io_ns: AtomicU64::new(0),
+                    rec_start_ns: AtomicU64::new(0),
+                    rec_pushed: AtomicU64::new(0),
+                    stop: AtomicBool::new(false),
+                });
+
                 let ctx = Box::new(TapCallbackCtx {
-                    shared,
-                    rec_txs,
+                    shared: shared.clone(),
+                    rec_txs: rec_txs.clone(),
+                    sync: sync.clone(),
                     non_interleaved,
                 });
                 let ctx_ptr = Box::into_raw(ctx);
@@ -1109,11 +1212,68 @@ mod platform {
                     return Err(format!("AudioDeviceStart failed ({})", st_start));
                 }
 
+                // Background silence-clock sync thread: while recording with NO other Mac app
+                // producing audio yet, CoreAudio Process Tap waits idle — this thread keeps
+                // exact silence frames marching 1:1 with Playhead until real audio begins!
+                let sync_bg = sync.clone();
+                let shared_bg = shared;
+                let rec_txs_bg = rec_txs;
+                let pumper_thread = std::thread::Builder::new()
+                    .name("obae-macos-loopback-sync".to_string())
+                    .spawn(move || {
+                        let mut silence_buf: Vec<(f32, f32)> = Vec::with_capacity(2048);
+                        let sr_f = sr.max(1) as f64;
+                        while !sync_bg.stop.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(15));
+                            if sync_bg.stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if !shared_bg.recording_active.load(Ordering::Relaxed) {
+                                sync_bg.rec_start_ns.store(0, Ordering::Relaxed);
+                                sync_bg.rec_pushed.store(0, Ordering::Relaxed);
+                                continue;
+                            }
+                            let now_ns = sync_bg.now_ns();
+                            let start_ns = match sync_bg.rec_start_ns.compare_exchange(
+                                0,
+                                now_ns,
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            ) {
+                                Ok(_) => now_ns,
+                                Err(prev) => prev,
+                            };
+                            let last_io = sync_bg.last_io_ns.load(Ordering::Relaxed);
+                            // Only synthesize silence when CoreAudio tap hasn't delivered for >35ms
+                            if last_io == 0 || now_ns.saturating_sub(last_io) > 35_000_000 {
+                                let elapsed_secs =
+                                    now_ns.saturating_sub(start_ns) as f64 * 1e-9;
+                                let expected = (elapsed_secs * sr_f).round() as u64;
+                                let pushed = sync_bg.rec_pushed.load(Ordering::Relaxed);
+                                if expected > pushed {
+                                    let need = (expected - pushed)
+                                        .min((sr as u64 / 5).max(512)) as usize;
+                                    silence_buf.clear();
+                                    silence_buf.resize(need, (0.0, 0.0));
+                                    push_loopback_stereo_frames(
+                                        &shared_bg,
+                                        &rec_txs_bg,
+                                        &silence_buf,
+                                    );
+                                    sync_bg.rec_pushed.fetch_add(need as u64, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+
                 Ok(Self {
                     tap_id,
                     agg_dev_id,
                     io_proc_id,
                     ctx_ptr,
+                    sync,
+                    pumper_thread,
                     destroy_tap_fn: Some(destroy_tap),
                     sample_rate: sr,
                 })
@@ -1123,6 +1283,10 @@ mod platform {
 
     impl Drop for LoopbackStream {
         fn drop(&mut self) {
+            self.sync.stop.store(true, Ordering::Relaxed);
+            if let Some(h) = self.pumper_thread.take() {
+                let _ = h.join();
+            }
             unsafe {
                 let _ = AudioDeviceStop(self.agg_dev_id, self.io_proc_id);
                 let _ = AudioDeviceDestroyIOProcID(self.agg_dev_id, self.io_proc_id);

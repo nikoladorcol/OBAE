@@ -115,6 +115,37 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
     let mut out = Vec::new();
     ctx.input(|i| {
         for ev in &i.events {
+            // egui-winit intercepts OS clipboard keys (Cmd/Ctrl+C, X, V) and emits
+            // Event::Copy / Event::Cut / Event::Paste instead of Event::Key!
+            match ev {
+                egui::Event::Cut => {
+                    if !out.contains(&QepShortcut::Cut) {
+                        out.push(QepShortcut::Cut);
+                    }
+                    continue;
+                }
+                egui::Event::Copy => {
+                    let sc = if i.modifiers.alt && !i.modifiers.shift {
+                        QepShortcut::CopyInvertedToClipList
+                    } else if i.modifiers.shift && !i.modifiers.alt {
+                        QepShortcut::CopySelectionToClipList
+                    } else {
+                        QepShortcut::Copy
+                    };
+                    if !out.contains(&sc) {
+                        out.push(sc);
+                    }
+                    continue;
+                }
+                egui::Event::Paste(_) => {
+                    if !out.contains(&QepShortcut::Paste) {
+                        out.push(QepShortcut::Paste);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -347,7 +378,9 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
             };
 
             if let Some(action) = sc {
-                out.push(action);
+                if !out.contains(&action) {
+                    out.push(action);
+                }
             }
         }
     });
