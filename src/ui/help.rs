@@ -1,0 +1,765 @@
+use egui::{Color32, Context, FontId, RichText, Rounding, Stroke, Ui};
+
+// =============================================================================
+// 1. OS-Specific Keyboard Shortcuts (Mac-only on macOS, Windows-only on Windows)
+// =============================================================================
+
+#[cfg(target_os = "macos")]
+const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Transport & Recording",
+        &[
+            ("Space", "Play / Stop (or Roll Record when R or T is Armed)"),
+            ("↩ (Return)", "Alternate Playhead: Start Marker ↔ 00:00:00 00"),
+            ("P  /  S or Esc", "Pause  /  Stop & Disarm"),
+            ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
+            ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
+            ("⌥R", "Arm / Disarm Focused Track"),
+            ("L  /  B / N", "Loop Playback  /  Scrub -0.5× / +0.5×"),
+            ("⌘G", "Go to Timecode..."),
+        ],
+    ),
+    (
+        "Broadcast Auditioning",
+        &[
+            ("1 / 2 / 3 / 4", "Play Selection / Over Selection / Before / After"),
+            ("5 / 6  /  ⌘J", "Play Start of Sel / Play End of Sel / Audition Jump"),
+            ("F5 / F6  (or ⌘] / ⌘[)", "Audition Length T: +0.5s / -0.5s"),
+        ],
+    ),
+    (
+        "Cursors, Markers & Navigation",
+        &[
+            ("← / →", "Nudge Playhead 1 frame (24 ms, or 1 ms zoomed in)"),
+            ("⇧← / ⇧→", "Fast Nudge Playhead Left / Right (±0.50 s)"),
+            ("⌥↩ (or [)  /  ⌘↩ (or ])", "Move Start / End Cursor to Playhead"),
+            ("⌥← / ⌥→", "Nudge Start Cursor Left / Right (1 frame)"),
+            ("⌘← / ⌘→", "Nudge End Cursor Left / Right (1 frame)"),
+            ("⇧⌘← / ⇧⌘→  (or ⇧Home / ⇧End)", "Jump Playhead to Start / End Cursor"),
+            ("Home / End", "Jump Playhead to Project Beginning / End"),
+            ("⇧⌥← / ⇧⌥→  (or ⇧PgUp / ⇧PgDn)", "Jump Playhead to Previous / Next Clip"),
+            ("M  /  J / K", "Drop Live Marker  /  Previous Marker  /  Next Marker"),
+            ("↑ / ↓  (⇧↑ / ⇧↓)", "Horizontal Zoom In / Out — Coarse (Fine)"),
+        ],
+    ),
+    (
+        "Editing, Clips & Automation",
+        &[
+            ("⌫ (or ⌘⌫)", "Ripple Delete Selection (with micro-crossfade)"),
+            ("⌘E  /  ⌘T", "Erase to Silence  /  Crop Both"),
+            ("⌘X  /  ⌘C  /  ⌘V", "Cut  /  Copy  /  Paste at Playhead"),
+            ("⌘Z  /  ⇧⌘Z", "Undo  /  Redo (up to 100 levels)"),
+            ("⌘A  /  ⇧A", "Select All on Track  /  Select Current Clip"),
+            ("⌘1 .. ⌘5", "Insert Silence at Playhead (0.2 / 0.5 / 1 / 5 / 10 s)"),
+            ("+ / -  (or ⌘↑ / ⌘↓)", "Selection Gain +1 dB / -1 dB (4-point automation)"),
+            ("I  /  O", "Fade In  /  Fade Out on Selection"),
+            ("Q", "Open Peak Normalize Dialog"),
+            ("Double-Click / ⌥Click", "Add / Delete Volume Automation Dot"),
+            ("⌘ + Drag (in waveform)", "Marquee Multi-Select Automation Dots (⌫ to delete)"),
+            ("⇧ + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
+            ("⌘ + ⇧ + Drag (on clip)", "Shift Whole Track horizontally"),
+            ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
+            ("Drag Divider / ⌥ + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
+        ],
+    ),
+    (
+        "Tracks, Clip List & Project",
+        &[
+            ("⌥1 .. ⌥6", "Focus Track 1..6"),
+            ("⇧0  /  ⇧1 .. ⇧6", "Sync All Tracks  /  Toggle Sync on Track 1..6"),
+            ("F8 (or ⌘K)  /  ⌘M", "Snap On/Off  /  Mute Focused Track"),
+            ("F9 (or ⇧⌘C)", "Copy Selection (or Sum Selected Tracks) → Clip List"),
+            ("⇧F9 (or ⌥⌘C)", "Copy Inverted Selection → Clip List"),
+            ("F11 (or ⌘I)  /  F12 (or ⇧⌘E)", "Import to Clip List  /  Export from Clip List"),
+            ("F2  /  ⌥Space", "Rename Selected Clip  /  Play-Stop Clip List Preview"),
+            ("⌘N  /  ⌘O  /  ⌘S", "New Project  /  Open .obae Project  /  Save Project"),
+            ("F1", "Show / Hide Keyboard Shortcuts"),
+        ],
+    ),
+];
+
+#[cfg(not(target_os = "macos"))]
+const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Transport & Recording",
+        &[
+            ("Space", "Play / Stop (or Roll Record when R or T is Armed)"),
+            ("Enter", "Alternate Playhead: Start Marker ↔ 00:00:00 00"),
+            ("P  /  S or Esc", "Pause  /  Stop & Disarm"),
+            ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
+            ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
+            ("Alt+R", "Arm / Disarm Focused Track"),
+            ("L  /  B / N", "Loop Playback  /  Scrub -0.5× / +0.5×"),
+            ("Ctrl+G", "Go to Timecode..."),
+        ],
+    ),
+    (
+        "Broadcast Auditioning",
+        &[
+            ("1 / 2 / 3 / 4", "Play Selection / Over Selection / Before / After"),
+            ("5 / 6  /  Ctrl+J", "Play Start of Sel / Play End of Sel / Audition Jump"),
+            ("F5 / F6  (or Ctrl+] / Ctrl+[)", "Audition Length T: +0.5s / -0.5s"),
+        ],
+    ),
+    (
+        "Cursors, Markers & Navigation",
+        &[
+            ("← / →", "Nudge Playhead 1 frame (24 ms, or 1 ms zoomed in)"),
+            ("Shift+← / Shift+→", "Fast Nudge Playhead Left / Right (±0.50 s)"),
+            ("Ctrl+Enter (or [)  /  Alt+Enter (or ])", "Move Start / End Cursor to Playhead"),
+            ("Ctrl+← / Ctrl+→", "Nudge Start Cursor Left / Right (1 frame)"),
+            ("Alt+← / Alt+→", "Nudge End Cursor Left / Right (1 frame)"),
+            ("Shift+Ctrl+← / →  (or Shift+Home / End)", "Jump Playhead to Start / End Cursor"),
+            ("Home / End", "Jump Playhead to Project Beginning / End"),
+            ("Shift+Alt+← / →  (or Shift+PgUp / PgDn)", "Jump Playhead to Previous / Next Clip"),
+            ("M  /  J / K", "Drop Live Marker  /  Previous Marker  /  Next Marker"),
+            ("↑ / ↓  (Shift+↑ / Shift+↓)", "Horizontal Zoom In / Out — Coarse (Fine)"),
+        ],
+    ),
+    (
+        "Editing, Clips & Automation",
+        &[
+            ("Backspace / Delete", "Ripple Delete Selection (with micro-crossfade)"),
+            ("Ctrl+E  /  Ctrl+T", "Erase to Silence  /  Crop Both"),
+            ("Ctrl+X  /  Ctrl+C  /  Ctrl+V", "Cut  /  Copy  /  Paste at Playhead"),
+            ("Ctrl+Z  /  Shift+Ctrl+Z", "Undo  /  Redo (up to 100 levels)"),
+            ("Ctrl+A  /  Shift+A", "Select All on Track  /  Select Current Clip"),
+            ("Ctrl+1 .. Ctrl+5", "Insert Silence at Playhead (0.2 / 0.5 / 1 / 5 / 10 s)"),
+            ("+ / -  (or Ctrl+↑ / Ctrl+↓)", "Selection Gain +1 dB / -1 dB (4-point automation)"),
+            ("I  /  O", "Fade In  /  Fade Out on Selection"),
+            ("Q", "Open Peak Normalize Dialog"),
+            ("Double-Click / Alt+Click", "Add / Delete Volume Automation Dot"),
+            ("Ctrl + Drag (in waveform)", "Marquee Multi-Select Automation Dots (Backspace to delete)"),
+            ("Shift + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
+            ("Ctrl + Shift + Drag (on clip)", "Shift Whole Track horizontally"),
+            ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
+            ("Drag Divider / Alt + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
+        ],
+    ),
+    (
+        "Tracks, Clip List & Project",
+        &[
+            ("Alt+1 .. Alt+6", "Focus Track 1..6"),
+            ("Shift+0  /  Shift+1 .. Shift+6", "Sync All Tracks  /  Toggle Sync on Track 1..6"),
+            ("F8 (or Ctrl+K)  /  Ctrl+M", "Snap On/Off  /  Mute Focused Track"),
+            ("F9 (or Shift+Ctrl+C)", "Copy Selection (or Sum Selected Tracks) → Clip List"),
+            ("Shift+F9 (or Alt+Ctrl+C)", "Copy Inverted Selection → Clip List"),
+            ("F11 (or Ctrl+I)  /  F12 (or Shift+Ctrl+E)", "Import to Clip List  /  Export from Clip List"),
+            ("F2  /  Alt+Space", "Rename Selected Clip  /  Play-Stop Clip List Preview"),
+            ("Ctrl+N  /  Ctrl+O  /  Ctrl+S", "New Project  /  Open .obae Project  /  Save Project"),
+            ("F1", "Show / Hide Keyboard Shortcuts"),
+        ],
+    ),
+];
+
+pub fn draw_shortcuts_window(ctx: &Context, open: &mut bool) {
+    let os_tag = if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "Linux"
+    };
+    egui::Window::new(format!("OBAE — Keyboard Shortcuts ({})", os_tag))
+        .open(open)
+        .default_width(600.0)
+        .default_height(520.0)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
+                for (sec_idx, (section_title, rows)) in SHORTCUT_SECTIONS.iter().enumerate() {
+                    if sec_idx > 0 {
+                        ui.add_space(8.0);
+                    }
+                    ui.label(
+                        RichText::new(*section_title)
+                            .size(12.5)
+                            .color(Color32::from_rgb(110, 210, 255))
+                            .strong(),
+                    );
+                    ui.add_space(2.0);
+                    egui::Grid::new(("obae_sc_grid", sec_idx))
+                        .striped(true)
+                        .min_col_width(195.0)
+                        .show(ui, |ui| {
+                            for (k, desc) in *rows {
+                                ui.label(
+                                    RichText::new(*k)
+                                        .font(FontId::monospace(11.0))
+                                        .color(Color32::from_rgb(245, 210, 75))
+                                        .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(*desc)
+                                        .color(Color32::from_rgb(230, 236, 246)),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
+        });
+}
+
+// =============================================================================
+// 2. Complete In-App English User Guide (Help → OBAE User Guide)
+// =============================================================================
+
+const GUIDE_SECTIONS: &[&str] = &[
+    "1. Interface Overview",
+    "2. Audio & PC Loopback",
+    "3. Transport & Audition",
+    "4. Recording & Punch-In",
+    "5. Timeline & Fast Editing",
+    "6. Automation & Fades",
+    "7. Track & Master DSP",
+    "8. Clip List & Backup",
+    "9. Projects (.obae)",
+    "10. Keyboard Shortcuts",
+];
+
+fn guide_h1(ui: &mut Ui, text: &str) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .size(15.5)
+                .color(Color32::from_rgb(245, 248, 255))
+                .strong(),
+        )
+        .wrap(),
+    );
+    ui.separator();
+    ui.add_space(3.0);
+}
+
+fn guide_h2(ui: &mut Ui, text: &str) {
+    ui.add_space(7.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .size(13.0)
+                .color(Color32::from_rgb(110, 215, 255))
+                .strong(),
+        )
+        .wrap(),
+    );
+    ui.add_space(2.0);
+}
+
+fn guide_p(ui: &mut Ui, text: &str) {
+    ui.add(
+        egui::Label::new(RichText::new(text).color(Color32::from_rgb(224, 231, 242))).wrap(),
+    );
+    ui.add_space(4.0);
+}
+
+fn guide_bullet(ui: &mut Ui, lead: &str, body: &str) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        "• ",
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: Color32::from_rgb(245, 210, 75),
+            ..Default::default()
+        },
+    );
+    job.append(
+        lead,
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: Color32::from_rgb(245, 210, 75),
+            ..Default::default()
+        },
+    );
+    job.append(
+        " ",
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: Color32::from_rgb(222, 230, 242),
+            ..Default::default()
+        },
+    );
+    job.append(
+        body,
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: Color32::from_rgb(222, 230, 242),
+            ..Default::default()
+        },
+    );
+    ui.add(egui::Label::new(job).wrap());
+    ui.add_space(3.0);
+}
+
+fn guide_tip(ui: &mut Ui, text: &str) {
+    ui.add_space(4.0);
+    egui::Frame::none()
+        .fill(Color32::from_rgb(30, 42, 58))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(65, 110, 155)))
+        .rounding(Rounding::same(5.0))
+        .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("TIP: {}", text))
+                        .size(11.5)
+                        .color(Color32::from_rgb(185, 225, 255)),
+                )
+                .wrap(),
+            );
+        });
+    ui.add_space(4.0);
+}
+
+pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &mut usize) {
+    let is_mac = cfg!(target_os = "macos");
+    let cmd = if is_mac { "⌘" } else { "Ctrl+" };
+    let opt = if is_mac { "⌥" } else { "Alt+" };
+    let shf = if is_mac { "⇧" } else { "Shift+" };
+    let ret = if is_mac { "↩" } else { "Enter" };
+    let del = if is_mac { "⌫" } else { "Backspace/Del" };
+    let start_key = if is_mac { "⌥↩" } else { "Ctrl+Enter" };
+    let end_key = if is_mac { "⌘↩" } else { "Alt+Enter" };
+
+    egui::Window::new("OBAE — Open Broadcast Audio Editor  •  User Guide")
+        .open(open)
+        .default_width(780.0)
+        .default_height(540.0)
+        .min_width(620.0)
+        .min_height(400.0)
+        .show(ctx, |ui| {
+            let total_w = ui.available_width().max(600.0);
+            let total_h = ui.available_height().max(360.0);
+            let sidebar_w = 178.0;
+            let content_w = (total_w - sidebar_w - 22.0).max(360.0);
+
+            ui.horizontal_top(|ui| {
+                // Left sidebar: Table of Contents
+                ui.allocate_ui_with_layout(
+                    egui::vec2(sidebar_w, total_h),
+                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                    |ui| {
+                        ui.label(
+                            RichText::new("CONTENTS")
+                                .font(FontId::monospace(10.5))
+                                .color(Color32::from_rgb(155, 170, 192))
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        for (idx, title) in GUIDE_SECTIONS.iter().enumerate() {
+                            let selected = *active_section == idx;
+                            let btn = egui::Button::new(
+                                RichText::new(*title)
+                                    .size(11.5)
+                                    .color(if selected {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_rgb(205, 215, 230)
+                                    })
+                                    .strong(),
+                            )
+                            .fill(if selected {
+                                Color32::from_rgb(36, 104, 176)
+                            } else {
+                                Color32::from_rgb(33, 39, 50)
+                            });
+                            if ui.add(btn).clicked() {
+                                *active_section = idx;
+                            }
+                        }
+                    },
+                );
+
+                ui.separator();
+
+                // Right content area: Strictly bounded vertical column with clean word-wrapping!
+                ui.allocate_ui_with_layout(
+                    egui::vec2(content_w, total_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(content_w);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("obae_guide_scroll", *active_section))
+                            .max_width(content_w)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width((content_w - 16.0).max(260.0));
+                                match *active_section {
+                            0 => {
+                                guide_h1(ui, "1. Introduction & Interface Overview");
+                                guide_p(
+                                    ui,
+                                    "OBAE (Open Broadcast Audio Editor) is a standalone, cross-platform multi-track broadcast audio workstation designed for radio journalism, studio production, and ultra-fast voice editing on macOS and Windows.",
+                                );
+                                guide_h2(ui, "Main Workspace Areas");
+                                guide_bullet(
+                                    ui,
+                                    "Control Deck (Top):",
+                                    "Houses the authentic three-cursor Time Clocks (Yellow START, Green LENGTH, Red END, Large White PLAYHEAD), transport controls, ARM REC (R) / ARM MARKER (T), Overwrite/Insert record modes, live markers, quick edit tools, SNAP, SYNC ALL, Zoom, and + / - Track buttons.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Timeline & Dynamic 1–6 Tracks (Center):",
+                                    "Starts with 2 tracks and expands up to 6 tracks. Includes the Time Ruler with draggable S/E/Playhead handles, Markers lane, crisp peak-accurate waveforms, Pro Tools-style volume automation, and a full-project bottom Minimap.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Track Headers & STEREO OUT Strip (Left):",
+                                    "Per-track multi-select checkbox (✓), inline track rename (double-click), EQ & CMP buttons, R/M/S/SYNC toggles, MO/ST & Input / PC Loopback selector, and volume fader. Fixed STEREO OUT master bus sits bottom-left with Master Volume, EQ, Comp, and Broadcast Limiter.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Unified PPM Meter & Clip List (Right):",
+                                    "A 1980s 7-segment peak readout + vertical -60..+6 dB PPM bar meter that automatically switches between OUT (unclamped pre-DAC mix bus) and IN (whenever any track is armed), paired with the Clip List staging bin.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Status Bar (Bottom):",
+                                    "Displays live status messages, a centered progress bar for background renders/exports, active selection summary, record mode, micro-crossfade length, and total project duration.",
+                                );
+                            }
+                            1 => {
+                                guide_h1(ui, "2. Audio Setup, Drivers & Built-in PC Loopback");
+                                guide_h2(ui, "Selecting Studio Audio Interfaces");
+                                guide_p(
+                                    ui,
+                                    "Open Audio / Session → Audio Devices & Drivers... to choose your Output and Input devices (CoreAudio on macOS, WASAPI on Windows). Session sample rate can be set to 44100, 48000 (broadcast standard), or 96000 Hz.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "On-Demand Hardware Input (Zero Mixer Feedback):",
+                                    "OBAE only opens your hardware audio interface's Capture stream while at least one hardware-routed track is armed (R). Disarming all tracks immediately closes the Capture stream — preventing hardware pass-through feedback on broadcast consoles (e.g., Lawo + Digigram) while editing or playing back.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Software Input Monitoring:",
+                                    "Off by default for zero-latency console/hardware monitoring. Enable in Audio Devices only if monitoring live microphone input directly through OBAE.",
+                                );
+                                guide_h2(ui, "Built-in PC Loopback (Excludes OBAE's Own Playback)");
+                                guide_p(
+                                    ui,
+                                    "At the top of every track's Input dropdown, choose PC Loopback (Stereo) to digitally record all audio playing on your computer (browsers, MP3 players, Zoom/VoIP) without external virtual cables and without recording OBAE's own playback.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Automatic Stereo:",
+                                    "Selecting PC Loopback immediately switches the track to Stereo (ST).",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Zero Console Loop:",
+                                    "When only PC Loopback tracks are armed, OBAE keeps the hardware interface input completely closed — so you can keep your PC fader raised on the console with zero feedback.",
+                                );
+                                guide_tip(
+                                    ui,
+                                    if is_mac {
+                                        "On macOS 14.2+, the first time you arm a PC Loopback track, macOS will request System Audio Recording permission once."
+                                    } else {
+                                        "On Windows 10 (Build 20348+) and Windows 11, OBAE uses native WASAPI Process Loopback to exclude its own audio automatically."
+                                    },
+                                );
+                            }
+                            2 => {
+                                guide_h1(ui, "3. Transport, Cursors & Broadcast Auditioning");
+                                guide_h2(ui, "Three-Cursor Broadcast Workflow");
+                                guide_bullet(ui, "Playhead (White):", "Active playback and recording position.");
+                                guide_bullet(
+                                    ui,
+                                    "Start (Yellow S) & End (Red E):",
+                                    "Selection bounds used by Ripple Delete, Erase, Crop, Fades, Gain, Loop, Audition keys, and Clip List renders.",
+                                );
+                                guide_h2(ui, "Transport & Fast Navigation");
+                                guide_bullet(ui, "Space:", "Play / Stop (or roll recording if R or T is armed).");
+                                guide_bullet(
+                                    ui,
+                                    &format!("{}:", ret),
+                                    "Alternates Playhead between Selection Start (S) and 00:00:00 00.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("← / →  and  {}← / {}→:", shf, shf),
+                                    "Nudge Playhead by 1 frame (24 ms) or Fast Nudge by ±0.50 s (±0.10 s when deeply zoomed).",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "L  /  B / N:",
+                                    "Toggle dynamic Loop (updates live as you drag S/E)  /  Scrub backward -0.5× or forward +0.5×.",
+                                );
+                                guide_h2(ui, "Broadcast Audition Keys (1–6)");
+                                guide_p(
+                                    ui,
+                                    "Adjust audition length T (default 2.0 s) with F5 / F6 in 0.5 s steps:",
+                                );
+                                guide_bullet(ui, "1 — Play Selection:", "Plays S → E.");
+                                guide_bullet(
+                                    ui,
+                                    "2 — Play Over Selection:",
+                                    "Plays S-T → S, micro-crossfades over the selection, and continues E → E+T so you can hear a cut before deleting!",
+                                );
+                                guide_bullet(ui, "3 / 4 — Before / After:", "Plays S-T → S or E → E+T.");
+                                guide_bullet(
+                                    ui,
+                                    "5 / 6 — Start / End of Selection:",
+                                    "Plays S → S+T or E-T → E.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("{}J — Audition Jump:", cmd),
+                                    "Starts continuous playback T seconds before S.",
+                                );
+                            }
+                            3 => {
+                                guide_h1(ui, "4. Multi-Track Recording & Punch-In from Marker");
+                                guide_bullet(
+                                    ui,
+                                    "1. Route & Arm Tracks:",
+                                    &format!(
+                                        "Pick MO/ST and hardware channel or PC Loopback on 1 to 6 tracks, then click R (or press {}R). The PPM meter switches to IN.",
+                                        opt
+                                    ),
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "2. Choose Record Mode:",
+                                    "OVERWRITE replaces audio under the recording; INSERT pushes existing audio to the right.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "3. Two-Step Safety Roll (R → Space):",
+                                    "Press R (or click ● ARM REC) to arm transport recording at the Playhead, then press Space to start recording.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "4. Punch-In from Next Marker (T → Space):",
+                                    "Drop a marker with M at the punch-in point, place Playhead earlier, press T (● ARM MARKER), then Space. OBAE plays pre-roll audio and punches into record seamlessly at the marker.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "5. Stop & Commit:",
+                                    "Press Space, S, or Esc to finish and commit all simultaneously recorded tracks in a single Undo step.",
+                                );
+                            }
+                            4 => {
+                                guide_h1(ui, "5. Timeline Navigation, Selection & Fast Editing");
+                                guide_h2(ui, "Selecting Audio & Multi-Track Selection");
+                                guide_bullet(
+                                    ui,
+                                    "Drag on Timeline:",
+                                    "Click-drag horizontally to set S and E; drag vertically across tracks to multi-select tracks for summing (F9) or bulk track removal.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Quick Cursors:",
+                                    &format!(
+                                        "Press {} (or [) to snap Start to Playhead, {} (or ]) to snap End to Playhead, or drag S/E handles on the ruler.",
+                                        start_key, end_key
+                                    ),
+                                );
+                                guide_h2(ui, "Instant Slice & Clip Moving");
+                                guide_bullet(
+                                    ui,
+                                    "Instant Slice-on-Click / Drag:",
+                                    "With a selection active inside a clip, click or drag the clip's top header bar inside the selection to split it into Left | Selected | Right in one Undo step!",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("{}Drag  /  {}{}Drag:", shf, cmd, shf),
+                                    "Move individual clip along track (or across tracks when SYNC is off)  /  Shift the entire track horizontally.",
+                                );
+                                guide_h2(ui, "Fast Broadcast Edits");
+                                guide_bullet(
+                                    ui,
+                                    &format!("Ripple Delete ({}):", del),
+                                    "Cuts out the selection and closes the gap with a click-free micro-crossfade (2–30 ms). Respects SYNC track locks.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("Erase ({}E)  /  Crop Both ({}T):", cmd, cmd),
+                                    "Silences selection without shifting  /  Trims everything outside S–E.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("Insert Silence ({}1..{}5):", cmd, cmd),
+                                    "Inserts 0.2s, 0.5s, 1s, 5s, or 10s of silence at Playhead.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Peak Normalize (Q):",
+                                    "Press Q (or click Norm) to normalize the selection (or full focused track) to -1, -3, -6, -9 dB, or custom dBFS.",
+                                );
+                            }
+                            5 => {
+                                guide_h1(ui, "6. Volume Automation & Fades");
+                                guide_p(
+                                    ui,
+                                    "Every track has a non-destructive Pro Tools-style volume automation curve (-∞ to +12 dB) drawn directly over the waveform:",
+                                );
+                                guide_bullet(ui, "Add Breakpoint:", "Double-click on the automation line.");
+                                guide_bullet(
+                                    ui,
+                                    "Delete Breakpoint:",
+                                    &format!("Double-click any dot, or {}Click on a dot.", opt),
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("Marquee Multi-Select ({}Drag):", cmd),
+                                    &format!(
+                                        "Box-select multiple automation dots to drag them together as a group, or press {} to delete all selected points.",
+                                        del
+                                    ),
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("Selection Gain (+ / - or {}↑ / {}↓):", cmd, cmd),
+                                    "Raises or lowers the selected range by 1 dB using clean 4-point ramps.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Fade In (I) / Fade Out (O):",
+                                    "Applies smooth broadcast volume fade ramps across the active selection.",
+                                );
+                            }
+                            6 => {
+                                guide_h1(ui, "7. Per-Track DSP & Stereo Out Master Bus");
+                                guide_h2(ui, "Per-Track Processing (Header EQ, CMP & SLM Buttons)");
+                                guide_bullet(
+                                    ui,
+                                    "3-Band Broadcast EQ (EQ):",
+                                    "100 Hz Low Shelf, 1.5 kHz Mid Peak, 8 kHz High Shelf (±15 dB per band) with instant bypass.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "One-Knob Compressor (CMP):",
+                                    "Broadcast-tuned 1:2.4 compressor (10 ms attack, 200 ms release) with live Gain Reduction readout.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Soft Limiter / Field Rescue (SLM):",
+                                    "Engineered specifically for wild field recordings with sudden spikes and uneven speech dynamics. Click SLM to instantly tame stray peaks and lift quiet voice passages cleanly (Light / Field Voice / Heavy Rescue presets), or click 'Bake SLM to Track' to flatten the waveform on the timeline before hitting Q to Peak Normalize for broadcast.",
+                                );
+                                guide_h2(ui, "Fixed STEREO OUT Master Bus (Bottom-Left)");
+                                guide_p(
+                                    ui,
+                                    "All STEREO OUT processing runs identically in real-time playback AND offline Clip List / Mixdown exports, and is saved inside your .obae project:",
+                                );
+                                guide_bullet(ui, "Master Volume:", "Output bus gain (-∞ to +12 dB).");
+                                guide_bullet(ui, "Master EQ & CMP:", "Full-mix 3-band EQ and 1:2.4 glue compressor.");
+                                guide_bullet(
+                                    ui,
+                                    "Broadcast Brickwall Limiter (LIM):",
+                                    "Adjustable Drive, Ceiling (with -1 / -3 / -9 dB broadcast presets), Release, and live GR meter.",
+                                );
+                            }
+                            7 => {
+                                guide_h1(ui, "8. Clip List, Bulk Export & Automatic Backup");
+                                guide_h2(ui, "Clip List Workflow");
+                                guide_bullet(
+                                    ui,
+                                    "F9 — Sel→Clip / Sum→Clip:",
+                                    "Renders the selection (with full DSP & automation) to the Clip List in the background. When multiple tracks are selected, F9 sums them together!",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("{}F9 — Inv→Clip:", shf),
+                                    "Renders everything outside the selection seamlessly spliced together.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Make Mono → Clip List:",
+                                    "Right-click a track header or clip → Make Mono From (Left / Right / Both Mix).",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Preview, Rename & Insert:",
+                                    &format!(
+                                        "Double-click or press {}Space to preview, F2 to rename, or drag any clip onto a track.",
+                                        opt
+                                    ),
+                                );
+                                guide_h2(ui, "Single & Bulk Export (F12)");
+                                guide_p(
+                                    ui,
+                                    "Export WAV (16/24-bit PCM or 32-bit float at 44.1/48/96 kHz), MP3 (128–320 kbps CBR), plus AIFF/M4A/CAF on macOS. Select multiple clips via ✓ checkboxes or All to Bulk Export every clip into one folder using its exact Clip List name.",
+                                );
+                                guide_h2(ui, "Automatic Clip List Backup (File → Clip List Backup)");
+                                guide_p(
+                                    ui,
+                                    "When enabled in the File menu, OBAE automatically creates a BACKUP/<d-m-y>/ folder right next to the OBAE application and saves a fast 96 kbps MP3 backup with a random filename for every clip exported to the Clip List (F9, Shift+F9, Make Mono).",
+                                );
+                            }
+                            8 => {
+                                guide_h1(ui, "9. Projects (.obae) & Media Assets");
+                                guide_bullet(
+                                    ui,
+                                    &format!("Save / Save As ({}S):", cmd),
+                                    "Saving e.g. MorningShow.obae automatically creates a dedicated parent folder MorningShow/ containing MorningShow/MorningShow.obae and lossless 24-bit WAV assets inside MorningShow/media/.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Re-Saving:",
+                                    &format!(
+                                        "Pressing {}S again overwrites MorningShow/MorningShow.obae directly without creating duplicate nested folders.",
+                                        cmd
+                                    ),
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("Open Project ({}O):", cmd),
+                                    "Select any .obae project file directly (also compatible with legacy project.json folders).",
+                                );
+                                guide_tip(
+                                    ui,
+                                    "Because all media lives in the project's own media/ subfolder, you can zip or copy the entire project folder to another Mac or Windows PC and open it cleanly.",
+                                );
+                            }
+                            _ => {
+                                guide_h1(
+                                    ui,
+                                    if is_mac {
+                                        "10. Keyboard Shortcuts (macOS)"
+                                    } else if cfg!(target_os = "windows") {
+                                        "10. Keyboard Shortcuts (Windows)"
+                                    } else {
+                                        "10. Keyboard Shortcuts (Linux)"
+                                    },
+                                );
+                                for (sec_idx, (section_title, rows)) in
+                                    SHORTCUT_SECTIONS.iter().enumerate()
+                                {
+                                    guide_h2(ui, section_title);
+                                    egui::Grid::new(("obae_guide_sc", sec_idx))
+                                        .striped(true)
+                                        .min_col_width(165.0)
+                                        .max_col_width((content_w - 200.0).max(180.0))
+                                        .show(ui, |ui| {
+                                            for (k, desc) in *rows {
+                                                ui.label(
+                                                    RichText::new(*k)
+                                                        .font(FontId::monospace(10.5))
+                                                        .color(Color32::from_rgb(245, 210, 75))
+                                                        .strong(),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(*desc)
+                                                            .size(11.5)
+                                                            .color(Color32::from_rgb(225, 232, 244)),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                ui.end_row();
+                                            }
+                                        });
+                                }
+                            }
+                        }
+                    });
+                    },
+                );
+            });
+        });
+}

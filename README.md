@@ -1,0 +1,100 @@
+<p align="center">
+  <img src="assets/obae_icon_512.png" alt="OBAE Logo" width="128" height="128" />
+</p>
+
+<h1 align="center">OBAE — Open Broadcast Audio Editor</h1>
+
+<p align="center">
+  <strong>Fast, standalone, cross-platform multi-track radio recording &amp; voice editing workstation built in Rust.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/nikoladorcol/OBAE/releases/latest"><strong>⬇ Download Latest Release (macOS • Windows • Linux)</strong></a>
+  &nbsp;•&nbsp;
+  <a href="OBAE_User_Guide.md"><strong>📖 User Guide</strong></a>
+  &nbsp;•&nbsp;
+  <a href="LICENSE"><strong>⚖️ GPL-3.0 License</strong></a>
+</p>
+
+---
+
+## Why OBAE?
+
+**OBAE (Open Broadcast Audio Editor)** is designed from the ground up for radio journalists, broadcast audio engineers, and fast voice/interview production. Inspired by classic three-cursor broadcast workstations, OBAE launches instantaneously as a single self-contained native binary with zero external dependencies, zero bloat, and keyboard-first editing speed.
+
+## Key Features
+
+- **Dynamic 1–6 Track Broadcast Timeline** (2 tracks by default, expandable up to 6) with crisp peak-accurate waveforms, bottom full-project Minimap, vertical track resizing, and inline track renaming.
+- **Classic Three-Cursor Workflow & Broadcast Audition Keys (`1`–`6`):**
+  - Real absolute timecode clocks (`START`, `LENGTH`, `END`, `PLAYHEAD`) with superscript hundredths (`HH:MM:SS cc`).
+  - Instant **Play Over Selection (`2`)** with seamless micro-crossfade preview before cutting, plus Play Selection (`1`), Before (`3`), After (`4`), Start (`5`), End (`6`), and Audition Jump.
+  - Fast Playhead nudging (`←/→` = 24 ms frame, `Shift+←/→` = ±0.50 s), dynamic live Looping (`L`), and scrubbing (`B`/`N`).
+- **Multi-Track Recording & Built-in PC Loopback:**
+  - Simultaneous multi-track recording (`OVERWRITE` / `INSERT`) + **Pre-Roll Punch-In from Next Marker (`T` → `Space`)**.
+  - **On-Demand Hardware Capture:** Opens your audio interface Capture stream *only* while a hardware track is armed — preventing pass-through feedback on broadcast consoles (such as Lawo / Digigram setups).
+  - **Built-in `PC Loopback (Stereo)` per track:** Captures all system/PC output audio **excluding OBAE's own playback** with zero virtual cables (WASAPI Process Loopback on Windows 10/11, CoreAudio Process Taps on macOS 14.2+).
+- **Fast Non-Destructive Editing & Pro Tools-Style Automation:**
+  - Click-free **Ripple Delete** with configurable micro-crossfade (`2–30 ms`), Erase, Crop Both, Insert Silence presets, and **Instant Slice-on-Click** on clip headers inside a selection.
+  - 100-level Undo/Redo, multi-track `SYNC` locking, `SNAP`, Peak Normalize (`Q`), Fade In/Out (`I`/`O`), ±1 dB selection gain ramps, and marquee multi-select for automation breakpoints.
+- **Per-Track Channel Strip & `STEREO OUT` Master Bus:**
+  - Per-track **3-Band Broadcast EQ (`EQ`)**, **One-Knob 1:2.4 Compressor (`CMP`)**, and **Broadcast Field-Recording Soft Limiter (`SLM`)** — engineered to rescue raw spiky field recordings in one click (with optional undoable *Bake to Track* before normalizing!).
+  - Fixed **`STEREO OUT`** Master Bus with Master Volume, 3-Band EQ, 1:2.4 Comp, and **Broadcast Brickwall Peak Limiter** (`-1 / -3 / -9 dB` presets), applied identically to real-time playback and offline exports.
+  - Unified `-60..+6 dB` broadcast PPM meter with 7-segment peak readout (auto-switching `IN`/`OUT`).
+- **Clip List, Bulk Export & Automatic Daily Backup:**
+  - Background-threaded **Selection → Clip List (`F9`)**, **Multi-Track Sum → Clip List**, **Inverted Selection (`Shift+F9`)**, and **Make Mono** renders.
+  - Export **WAV** (`16/24-bit PCM`, `32-bit float`, `44.1/48/96 kHz`), **MP3** (`128–320 kbps` CBR), plus **AIFF/M4A/CAF** on macOS — single clip or **Bulk Export** of multi-selected clips.
+  - Optional **`File → Clip List Backup`** automatically saves compact 96 kbps MP3 safety backups in `BACKUP/<d-m-y>/` right next to OBAE.
+- **Self-Contained `.obae` Projects:** Saving `Show.obae` creates a clean `Show/` folder containing `Show/Show.obae` and lossless 24-bit WAV assets in `Show/media/`.
+- **Built-in Documentation:** Platform-specific Keyboard Shortcuts (`F1`) and a full interactive English **User Guide** right inside the `Help` menu.
+
+---
+
+## Download
+
+Pre-built binaries for **macOS (Apple Silicon)**, **Windows (64-bit portable `.exe`)**, and **Linux (`x86_64`)** are published on the [**Releases**](https://github.com/nikoladorcol/OBAE/releases) page.
+
+- **Windows:** Download `OBAE-*-Windows-x64.exe` and double-click — 100% portable, no installer or DLLs required.
+- **macOS:** Download and unzip `OBAE-*-macOS-AppleSilicon.zip`, drag `OBAE.app` to Applications. *(Since beta builds are ad-hoc signed, right-click → Open on first launch if macOS Gatekeeper asks.)*
+- **Linux:** Download and extract `OBAE-*-Linux-x86_64.tar.gz` and run `./obae`.
+
+---
+
+## Building from Source
+
+Requires the [Rust toolchain](https://rustup.rs/) (stable).
+
+### macOS
+```bash
+cargo build --release
+./target/release/obae
+```
+
+### Windows (x86_64 MSVC)
+```powershell
+cargo build --release
+.\target\release\obae.exe
+```
+
+### Linux (Debian / Ubuntu)
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config libasound2-dev libgtk-3-dev \
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgl1-mesa-dev
+cargo build --release
+./target/release/obae
+```
+
+### Running Unit Tests
+```bash
+cargo test
+```
+
+---
+
+## Documentation
+
+Read the full [**OBAE User Guide**](OBAE_User_Guide.md) (also accessible offline inside OBAE via **`Help → OBAE User Guide...`** and **`Help → OBAE Keyboard Shortcuts (F1)`**).
+
+## License
+
+OBAE is free and open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for full terms.

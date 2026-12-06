@@ -1,0 +1,14 @@
+/target
+*.pdf
+.DS_Store
+*.qepproj/
+*.baeproj/
+*.obaeproj/
+*.obae
+QEP.app/
+BAE.app/
+OBAE.app/
+beta MACOS/
+beta WIN/
+BACKUP/
+release-artifacts/

@@ -1,0 +1,47 @@
+[package]
+name = "obae"
+version = "1.0.0-beta"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/nikoladorcol/OBAE"
+description = "OBAE (Open Broadcast Audio Editor) — modern standalone 2-to-6 track radio recording & fast editing workstation"
+
+[dependencies]
+eframe = "0.29"
+egui = "0.29"
+cpal = "0.15"
+symphonia = { version = "0.5", features = ["all"] }
+rubato = "0.15"
+hound = "3.5"
+shine-rs = "0.1"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+arc-swap = "1.7"
+rtrb = "0.3"
+parking_lot = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+# On Windows, WASAPI works out of the box; enable the `asio` feature if building with Steinberg ASIO SDK.
+cpal = { version = "0.15" }
+windows-core = "0.58"
+windows = { version = "0.58", features = [
+    "implement",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+
+[features]
+default = []
+asio = ["cpal/asio"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
