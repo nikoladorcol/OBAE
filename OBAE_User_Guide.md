@@ -16,7 +16,7 @@
      - **Green `LENGTH`:** Duration between `S` and `E`.
      - **Red `END`:** Selection End marker (`E`).
      - **Large White `PLAYHEAD`:** Current Playhead position + live transport/arm status badge (`READY`, `PLAY`, `PAUSE`, `REC ARMED`, `M-REC ARMED`, `PRE-ROLL`, `RECORDING`).
-   - **Transport & Edit Controls:** Play/Roll Rec, Pause, Stop, Rewind/FF 5×, `ARM REC (R)`, `ARM MARKER (T)`, `OVERWRITE` / `INSERT` record modes, Live Markers (`+Marker`, `◀M`, `M▶`), Quick Edits (`Ripple Del`, `Erase`, `Crop`, `-1dB`, `+1dB`, `Fade In`, `Fade Out`, `Norm`), `SNAP`, `SYNC ALL`, Zoom controls, and `+ Track` / `- Track`.
+   - **Transport & Edit Controls:** Play/Roll Rec, Pause, Stop, Rewind/FF 5×, `ARM REC (R)`, `ARM MARKER (T)`, `OVERWRITE` / `INSERT` record modes, Live Markers (`+Marker`, `◀M`, `M▶`), Quick Edits (`Ripple Del`, `Erase`, `Crop`, `-1dB`, `+1dB`, `Fade In`, `Fade Out`, `Norm`), `SNAP`, `SYNC ALL`, **`▶| FOLLOW (\`)`** (Follow Playhead), Zoom controls, and `+ Track` / `- Track`.
 3. **Timeline & Track Headers (Center):**
    - **Dynamic 1 to 6 Tracks** (starts with 2 tracks by default; add up to 6).
    - **Time Ruler & Marker Lane** at the top, with draggable `S` (Start), `E` (End), and Playhead handles.
@@ -60,7 +60,11 @@ OBAE uses the classic **three-cursor broadcast workflow**:
 - **Return Playhead Toggle:** Press `Enter` to alternate the Playhead between the Selection Start (`S`) and `00:00:00 00`.
 - **Pause:** Press `P`.
 - **Stop / Disarm:** Press `S` or `Esc`.
-- **Loop Playback:** Press `L` (or toggle `Loop` below the Clip List). Loop boundaries dynamically follow live edits to `S` and `E` while playing.
+- **Loop Playback:** Press `L` (or toggle `Loop` below the Clip List). Loop boundaries dynamically follow live edits to `S` and `E` while playing (and also apply during `B`/`N` Scrub playback).
+- **Follow Playhead (`▶| FOLLOW`, `` ` ``):** Press `` ` `` (Backtick) or click **`▶| FOLLOW (\`)`** in the toolbar (or `View → Follow Playhead`) to toggle Logic-style Follow Playhead:
+  - When **ON**, once the Playhead reaches the right side of the timeline (~80%), the view rolls smoothly in lockstep with the Playhead.
+  - Manually scrolling horizontally (trackpad swipe, `Shift+Scroll`, or clicking/dragging the **Minimap**) **automatically pauses Follow Playhead** so the viewport never fights you while inspecting earlier waveforms or editing volume automation on another track.
+  - Press `` ` `` (or click **`▶| FOLLOW (\`)`**) at any time to snap right back to the live Playhead and resume smooth rolling!
 - **Scrubbing:** Press `B` (backward `-0.5×`) or `N` (forward `+0.5×`) repeatedly to adjust scrub speed; use toolbar `◀◀` / `▶▶` for `5×` Rewind / Fast Forward.
 - **Fast Playhead Movement:**
   - `←` / `→`: Nudge Playhead by **1 frame (24 ms)**, or **1 ms** when deeply zoomed in.
@@ -88,7 +92,8 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 4. **Start Recording (Two-Step Broadcast Safety):**
    - Press **`R`** (or click `● ARM REC (R)`) to arm transport recording at the Playhead, then press **`Space`** to roll!
    - **Record from Next Marker (Pre-Roll Punch-In):** Drop a marker with `M` where you want recording to punch in, place the Playhead earlier, press **`T`** (`● ARM MARKER (T)`), then press **`Space`**. OBAE plays back pre-roll audio and automatically punches into record at the marker!
-5. Press **`Space`**, **`S`**, or **`Esc`** to stop and commit all recorded tracks in a single Undo step.
+5. **Inspect Past Audio / Edit Automation While Recording:** You can freely scroll back in time or drag the Minimap while recording — **Follow Playhead** automatically pauses (and clicking tracks/automation never disturbs the live recording playhead). Press **`` ` ``** or click **`▶| FOLLOW (\`)`** to jump back to the live red recording waveform.
+6. Press **`Space`**, **`S`**, or **`Esc`** to stop and commit all recorded tracks in a single Undo step.
 
 ---
 
@@ -191,6 +196,7 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Audition Length `+0.5s` / `-0.5s` | `F5` / `F6` (or `⌘]` / `⌘[`) | `F5` / `F6` (or `Ctrl+]` / `Ctrl+[`) |
 | Nudge Playhead `24ms` / Fast Nudge `±0.5s` | `←`/`→` / `⇧←`/`⇧→` | `←`/`→` / `Shift+←`/`→` |
 | Loop / Scrub `-0.5×` / `+0.5×` | `L` / `B` / `N` | `L` / `B` / `N` |
+| Toggle Follow Playhead (Catch / Scroll in Play) | `` ` `` | `` ` `` |
 | Set Start / End Cursor to Playhead | `⌥↩` (or `[`) / `⌘↩` (or `]`) | `Ctrl+Enter` (or `[`) / `Alt+Enter` (or `]`) |
 | Nudge Start / End Cursor (1 frame) | `⌥←`/`→` / `⌘←`/`→` | `Ctrl+←`/`→` / `Alt+←`/`→` |
 | Jump Playhead to Start / End Cursor | `⇧⌘←`/`→` (or `⇧Home`/`End`) | `Shift+Ctrl+←`/`→` (or `Shift+Home`/`End`) |

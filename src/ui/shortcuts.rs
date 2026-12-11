@@ -62,11 +62,12 @@ pub enum QepShortcut {
     EndCursorToBegin,
     EndCursorToEnd,
 
-    // Zoom
+    // Zoom & View
     ZoomInCoarse,
     ZoomOutCoarse,
     ZoomInFine,
     ZoomOutFine,
+    ToggleFollowPlayhead, // ` (Backtick): Logic-style Catch / Follow Playhead toggle
 
     // Markers
     AddMarker,
@@ -148,6 +149,7 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
 
             let egui::Event::Key {
                 key,
+                physical_key,
                 pressed: true,
                 modifiers,
                 ..
@@ -348,7 +350,11 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
                 Key::Num5 if no_mod => Some(QepShortcut::PlayStartOfSelection),
                 Key::Num6 if no_mod => Some(QepShortcut::PlayEndOfSelection),
 
-                // --- Single-key QEP Transport, Arm Record (R / T), Track Arm (⌥R), Markers, Scrub, Fades ---
+                // --- Single-key QEP Transport, Arm Record (R / T), Track Arm (⌥R), Markers, Scrub, Fades, Follow ---
+                Key::Backtick if no_mod => Some(QepShortcut::ToggleFollowPlayhead),
+                _ if no_mod && *physical_key == Some(Key::Backtick) => {
+                    Some(QepShortcut::ToggleFollowPlayhead)
+                }
                 Key::R if alt_only => Some(QepShortcut::ArmFocusedTrackToggle),
                 Key::R if no_mod => Some(QepShortcut::ArmRecordToggle),
                 Key::T if no_mod => Some(QepShortcut::ArmRecordMarkerToggle),

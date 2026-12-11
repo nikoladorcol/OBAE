@@ -209,6 +209,22 @@ impl ObaeApp {
         self.status_message = msg.into();
     }
 
+    fn toggle_follow_playhead(&mut self) {
+        self.timeline.follow_playhead = !self.timeline.follow_playhead;
+        let is_recording = matches!(
+            self.engine.shared.get_status(),
+            TransportStatus::Recording | TransportStatus::RecordingPreRoll
+        );
+        if self.timeline.follow_playhead {
+            let vp_w = self.timeline.last_tracks_rect.width().max(800.0);
+            self.timeline
+                .snap_follow_to_playhead(self.project.playhead, vp_w, is_recording);
+            self.set_status("Follow Playhead: ON (`)");
+        } else {
+            self.set_status("Follow Playhead: OFF (`) — free scroll");
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Transport & QEP Advanced Playback Operations
     // -------------------------------------------------------------------------
@@ -1485,6 +1501,9 @@ impl ObaeApp {
             QepShortcut::ZoomOutFine => {
                 self.timeline.zoom_around(self.project.playhead, 1.18, vp_w);
             }
+            QepShortcut::ToggleFollowPlayhead => {
+                self.toggle_follow_playhead();
+            }
 
             // Live Markers
             QepShortcut::AddMarker => {
@@ -2202,7 +2221,10 @@ impl eframe::App for ObaeApp {
                 ui.menu_button("View", |ui| {
                     ui.checkbox(&mut self.show_clip_list, "Show Clip List");
                     ui.checkbox(&mut self.timeline.show_automation, "Show Volume Automation");
-                    ui.checkbox(&mut self.timeline.follow_playhead, "Follow Playhead");
+                    let mut follow = self.timeline.follow_playhead;
+                    if ui.checkbox(&mut follow, "Follow Playhead (`)").changed() {
+                        self.toggle_follow_playhead();
+                    }
                 });
 
                 ui.menu_button("Help", |ui| {
@@ -2484,6 +2506,32 @@ impl eframe::App for ObaeApp {
                             });
                             if ui.add(sync_btn).on_hover_text("Sync All Tracks (⇧0)").clicked() {
                                 self.project.toggle_sync_all();
+                            }
+
+                            let follow_on = self.timeline.follow_playhead;
+                            let follow_btn = egui::Button::new(
+                                RichText::new("▶| FOLLOW (`)")
+                                    .color(if follow_on {
+                                        Color32::BLACK
+                                    } else {
+                                        Color32::from_rgb(232, 238, 248)
+                                    })
+                                    .strong(),
+                            )
+                            .small()
+                            .fill(if follow_on {
+                                Color32::from_rgb(52, 200, 145)
+                            } else {
+                                Color32::from_rgb(41, 48, 61)
+                            });
+                            if ui
+                                .add(follow_btn)
+                                .on_hover_text(
+                                    "Follow Playhead (`) — smoothly rolls timeline with playhead; scrolling manually pauses follow",
+                                )
+                                .clicked()
+                            {
+                                self.toggle_follow_playhead();
                             }
 
                             ui.separator();
@@ -2969,11 +3017,16 @@ impl eframe::App for ObaeApp {
                             .collect()
                     })
                     .unwrap_or_default();
+                let is_recording = matches!(
+                    status,
+                    TransportStatus::Recording | TransportStatus::RecordingPreRoll
+                );
                 draw_timeline(
                     ui,
                     &mut self.project,
                     &mut self.timeline,
                     is_active,
+                    is_recording,
                     &live_recs,
                     hw_in_channels,
                     &self.engine.input_channel_names,
@@ -2984,7 +3037,12 @@ impl eframe::App for ObaeApp {
         for act in timeline_actions {
             match act {
                 TimelineAction::Seek(s) => {
-                    self.engine.send(TransportCommand::Seek(s));
+                    if !matches!(
+                        status,
+                        TransportStatus::Recording | TransportStatus::RecordingPreRoll
+                    ) {
+                        self.engine.send(TransportCommand::Seek(s));
+                    }
                 }
                 TimelineAction::GraphChanged => {
                     self.project.modified = true;

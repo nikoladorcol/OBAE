@@ -982,9 +982,12 @@ fn build_output_stream(
                     }
                 }
                 TransportCommand::Seek(pos) => {
-                    rt.pos_f = pos as f64;
-                    rt.reset_dsp();
-                    shared.playhead_samples.store(pos, Ordering::Relaxed);
+                    // Never teleport the live recording playhead while actively recording!
+                    if !matches!(rt.mode, RtMode::Recording { .. }) {
+                        rt.pos_f = pos as f64;
+                        rt.reset_dsp();
+                        shared.playhead_samples.store(pos, Ordering::Relaxed);
+                    }
                 }
             }
         }

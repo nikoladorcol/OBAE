@@ -7,6 +7,8 @@ use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke
 use std::sync::Arc;
 
 pub const TRACK_HEADER_WIDTH: f32 = 196.0;
+pub const TRACK_DEFAULT_MIN_HEIGHT: f32 = 138.0; // Guarantees all 5 track controls (incl. VOL bar) stay visible
+pub const TRACK_MANUAL_MIN_HEIGHT: f32 = 76.0;   // Users can still manually shrink tracks smaller if desired
 pub const RULER_HEIGHT: f32 = 24.0;
 pub const MARKER_LANE_HEIGHT: f32 = 20.0;
 pub const MINIMAP_HEIGHT: f32 = 48.0;
@@ -195,10 +197,10 @@ impl TimelineState {
         if self.track_heights.len() != n {
             self.track_heights.resize(n, None);
         }
-        let default_h = (avail_h / n as f32).clamp(96.0, 520.0);
+        let default_h = (avail_h / n as f32).clamp(TRACK_DEFAULT_MIN_HEIGHT, 520.0);
         self.track_heights
             .iter()
-            .map(|h| h.unwrap_or(default_h).clamp(84.0, 560.0))
+            .map(|h| h.unwrap_or(default_h).clamp(TRACK_MANUAL_MIN_HEIGHT, 560.0))
             .collect()
     }
 
@@ -206,7 +208,7 @@ impl TimelineState {
         let current = self.resolve_track_heights(num_tracks, avail_h);
         self.track_heights = current
             .into_iter()
-            .map(|h| Some((h * factor).clamp(84.0, 560.0)))
+            .map(|h| Some((h * factor).clamp(TRACK_MANUAL_MIN_HEIGHT, 560.0)))
             .collect();
     }
     pub fn zoom_around(&mut self, center_sample: u64, factor: f64, viewport_width: f32) {
@@ -245,6 +247,48 @@ impl TimelineState {
         }
     }
 
+    /// Logic Pro-style smooth Follow Playhead ("Catch / Scroll in Play"):
+    /// - During recording (and playback), once the playhead reaches ~80% of the viewport width,
+    ///   smoothly rolls the timeline continuously in lockstep with the playhead ("drives" at the right edge).
+    /// - If playhead wraps left of the viewport (e.g. LOOP), snaps cleanly back so it stays visible.
+    pub fn follow_playhead_live(&mut self, playhead: u64, viewport_width: f32, is_recording: bool) {
+        let w = viewport_width.max(200.0) as f64;
+        let view_span = w * self.samples_per_px;
+        let s = playhead as f64;
+        let drive_ratio = 0.80;
+        if is_recording {
+            if s < self.view_start_sample || s > self.view_start_sample + view_span * drive_ratio {
+                self.view_start_sample = (s - view_span * drive_ratio).max(0.0);
+            }
+        } else if s < self.view_start_sample {
+            self.view_start_sample = (s - view_span * 0.15).max(0.0);
+        } else if s > self.view_start_sample + view_span * drive_ratio {
+            self.view_start_sample = (s - view_span * drive_ratio).max(0.0);
+        }
+    }
+
+    /// Immediately bring the live playhead into view when the user toggles Follow Playhead ON
+    /// (via `` ` `` or the toolbar `FOLLOW` button).
+    pub fn snap_follow_to_playhead(
+        &mut self,
+        playhead: u64,
+        viewport_width: f32,
+        is_recording: bool,
+    ) {
+        let w = viewport_width.max(200.0) as f64;
+        let view_span = w * self.samples_per_px;
+        let s = playhead as f64;
+        if is_recording {
+            // Jump right to the active end of the recording (~80% from left) so the red waveform
+            // leads up to the playhead and rolls smoothly forward.
+            self.view_start_sample = (s - view_span * 0.80).max(0.0);
+        } else if s < self.view_start_sample + view_span * 0.05
+            || s > self.view_start_sample + view_span * 0.85
+        {
+            self.view_start_sample = (s - view_span * 0.25).max(0.0);
+        }
+    }
+
     #[inline]
     pub fn sample_to_x(&self, sample: u64, left_x: f32) -> f32 {
         left_x + ((sample as f64 - self.view_start_sample) / self.samples_per_px) as f32
@@ -278,6 +322,7 @@ pub fn draw_timeline(
     project: &mut Project,
     state: &mut TimelineState,
     is_playing_or_rec: bool,
+    is_recording: bool,
     live_recs: &[LiveRecPreview<'_>],
     input_channel_count: usize,
     input_channel_names: &[String],
@@ -287,11 +332,6 @@ pub fn draw_timeline(
     let total_w = avail.width().max(400.0);
     let total_h = avail.height().max(260.0);
     let wave_w = (total_w - TRACK_HEADER_WIDTH).max(200.0);
-
-    // Follow playhead smoothly while playing/recording
-    if is_playing_or_rec && state.follow_playhead {
-        state.ensure_visible(project.playhead, wave_w);
-    }
 
     let num_tracks = project.tracks.len().max(1);
     let tracks_viewport_h =
@@ -358,35 +398,59 @@ pub fn draw_timeline(
     //   Cmd/Ctrl + Scroll (or pinch): horizontal time zoom
     //   Option/Alt + Scroll: vertical track height zoom!
     //   Plain vertical Scroll: scroll tracks vertically when taller than viewport
-    //   Horizontal Scroll / Shift+Scroll: pan timeline horizontally
+    //   Horizontal Scroll / Shift+Scroll: pan timeline horizontally (auto-pauses Follow Playhead!)
+    let mut user_panned = false;
     if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
         if all_tracks_full_rect.contains(hover_pos) || ruler_rect.contains(hover_pos) {
             let (scroll_delta, zoom_delta, mods) = ui.input(|i| {
                 (i.raw_scroll_delta, i.zoom_delta(), i.modifiers)
             });
+            let ax = scroll_delta.x.abs();
+            let ay = scroll_delta.y.abs();
             if (zoom_delta - 1.0).abs() > 0.001 {
                 let anchor = state.x_to_sample(hover_pos.x, wave_left);
                 state.zoom_around(anchor, 1.0 / zoom_delta as f64, wave_w);
-            } else if scroll_delta.y.abs() > 0.1 && (mods.ctrl || mods.command) {
+            } else if ay > 0.1 && (mods.ctrl || mods.command) {
                 let anchor = state.x_to_sample(hover_pos.x, wave_left);
                 let factor = if scroll_delta.y > 0.0 { 0.82 } else { 1.22 };
                 state.zoom_around(anchor, factor, wave_w);
-            } else if scroll_delta.y.abs() > 0.1 && mods.alt {
+            } else if ay > 0.1 && mods.alt {
                 let factor = if scroll_delta.y > 0.0 { 1.12 } else { 0.89 };
                 state.zoom_tracks_vertically(num_tracks, tracks_viewport_h, factor);
-            } else if scroll_delta.x.abs() > 0.1 {
-                state.view_start_sample = (state.view_start_sample
-                    - scroll_delta.x as f64 * state.samples_per_px * 1.5)
-                    .max(0.0);
-            } else if scroll_delta.y.abs() > 0.1 && mods.shift {
+            } else if ay > 0.1 && mods.shift {
                 state.view_start_sample = (state.view_start_sample
                     - scroll_delta.y as f64 * state.samples_per_px * 1.5)
                     .max(0.0);
-            } else if scroll_delta.y.abs() > 0.1 && max_vscroll > 0.0 {
-                state.vertical_scroll_y =
-                    (state.vertical_scroll_y - scroll_delta.y * 1.2).clamp(0.0, max_vscroll);
+                user_panned = true;
+                if is_playing_or_rec && state.follow_playhead {
+                    state.follow_playhead = false;
+                }
+            } else if ay > 0.1 && ay >= ax {
+                // Vertical-dominant scroll: ONLY scroll tracks up/down (never bleed into horizontal pan!)
+                if max_vscroll > 0.0 {
+                    state.vertical_scroll_y =
+                        (state.vertical_scroll_y - scroll_delta.y * 1.2).clamp(0.0, max_vscroll);
+                }
+            } else if ax > 0.1 && ax > ay * 1.25 {
+                // Clear horizontal-dominant gesture: ONLY pan timeline left/right
+                state.view_start_sample = (state.view_start_sample
+                    - scroll_delta.x as f64 * state.samples_per_px * 1.5)
+                    .max(0.0);
+                user_panned = true;
+                if is_playing_or_rec && state.follow_playhead {
+                    state.follow_playhead = false;
+                }
             }
         }
+    }
+
+    // Smooth Logic-style Follow Playhead ("Catch / Scroll in Play") — never fights manual panning!
+    if is_playing_or_rec
+        && state.follow_playhead
+        && !user_panned
+        && state.drag_mode != DragMode::PanMinimap
+    {
+        state.follow_playhead_live(project.playhead, wave_w, is_recording);
     }
 
     // -------------------------------------------------------------------------
@@ -458,12 +522,12 @@ pub fn draw_timeline(
     // -------------------------------------------------------------------------
     // 2. Time Ruler (HH:MM:SS + smaller .cc) & Start/End Cursor Handles
     // -------------------------------------------------------------------------
-    draw_time_ruler(ui, project, state, ruler_rect, &mut actions);
+    draw_time_ruler(ui, project, state, ruler_rect, is_recording, &mut actions);
 
     // -------------------------------------------------------------------------
     // 3. Markers Lane
     // -------------------------------------------------------------------------
-    draw_markers_lane(ui, project, state, marker_rect, &mut actions);
+    draw_markers_lane(ui, project, state, marker_rect, is_recording, &mut actions);
 
     // -------------------------------------------------------------------------
     // 4. Dynamic 1..6 Tracks (Headers + Monochrome Waveform + Pro Tools Automation + Vertical Resize Dividers!)
@@ -513,6 +577,7 @@ pub fn draw_timeline(
             visible_wave_rect,
             &track_y_bounds,
             rec_for_track,
+            is_recording,
             &mut actions,
         );
 
@@ -576,7 +641,8 @@ pub fn draw_timeline(
                 {
                     if track_idx == t_idx {
                         if let Some(pos) = div_resp.interact_pointer_pos() {
-                            let new_h = (start_height + (pos.y - start_y)).clamp(84.0, 560.0);
+                            let new_h = (start_height + (pos.y - start_y))
+                                .clamp(TRACK_MANUAL_MIN_HEIGHT, 560.0);
                             if state.track_heights.len() < num_tracks {
                                 state.track_heights.resize(num_tracks, None);
                             }
@@ -709,7 +775,15 @@ pub fn draw_timeline(
         Vec2::new(TRACK_HEADER_WIDTH, minimap_rect.height()),
     );
     draw_stereo_out_strip(ui, project, stereo_out_rect, &mut actions);
-    draw_project_minimap(ui, project, state, minimap_rect, wave_w);
+    draw_project_minimap(
+        ui,
+        project,
+        state,
+        minimap_rect,
+        wave_w,
+        is_playing_or_rec,
+        live_recs,
+    );
 
     // Handle dropped OS files onto specific tracks
     let dropped_files: Vec<std::path::PathBuf> = ui.input(|i| {
@@ -753,6 +827,7 @@ fn draw_time_ruler(
     project: &mut Project,
     state: &mut TimelineState,
     rect: Rect,
+    is_recording: bool,
     actions: &mut Vec<TimelineAction>,
 ) {
     let p = ui.painter().with_clip_rect(rect);
@@ -915,7 +990,7 @@ fn draw_time_ruler(
         if let Some(pos) = press_origin.or_else(|| resp.interact_pointer_pos()) {
             if let Some(se_mode) = pick_se_handle(pos) {
                 state.drag_mode = se_mode;
-            } else {
+            } else if !is_recording {
                 state.drag_mode = DragMode::ScrubPlayhead;
                 let s = state.x_to_sample(pos.x, rect.left());
                 project.playhead = s;
@@ -925,7 +1000,7 @@ fn draw_time_ruler(
     } else if resp.clicked() {
         if let Some(pos) = press_origin.or_else(|| resp.interact_pointer_pos()) {
             // Clicking directly on S or E handle never accidentally jumps Playhead!
-            if pick_se_handle(pos).is_none() {
+            if !is_recording && pick_se_handle(pos).is_none() {
                 let s = state.x_to_sample(pos.x, rect.left());
                 project.playhead = s;
                 actions.push(TimelineAction::Seek(s));
@@ -944,7 +1019,7 @@ fn draw_time_ruler(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                     project.sel_end = s;
                 }
-                DragMode::ScrubPlayhead => {
+                DragMode::ScrubPlayhead if !is_recording => {
                     project.playhead = s;
                     actions.push(TimelineAction::Seek(s));
                 }
@@ -959,6 +1034,7 @@ fn draw_markers_lane(
     project: &mut Project,
     state: &mut TimelineState,
     rect: Rect,
+    is_recording: bool,
     actions: &mut Vec<TimelineAction>,
 ) {
     let p = ui.painter().with_clip_rect(rect);
@@ -1048,8 +1124,14 @@ fn draw_markers_lane(
     if let Some(id) = remove_marker {
         project.remove_marker_by_id(id);
     } else if let Some((_, sample)) = clicked_marker {
-        project.playhead = sample;
-        actions.push(TimelineAction::Seek(sample));
+        if is_recording {
+            // While recording, inspect marker by scrolling view without seeking the live recording playhead!
+            state.follow_playhead = false;
+            state.ensure_visible(sample, rect.width());
+        } else {
+            project.playhead = sample;
+            actions.push(TimelineAction::Seek(sample));
+        }
     }
 
     // Double-click empty marker lane (away from existing markers) to add a marker
@@ -1281,6 +1363,7 @@ fn draw_track_header(
     child_ui.set_clip_rect(clip_rect);
 
     child_ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             // Compact one-click multi-track selection toggle box (no modifier needed!)
@@ -1447,94 +1530,92 @@ fn draw_track_header(
                     }
                 });
             }
-
-            // Separate compact EQ, CMP, and SLM (Soft Limiter) buttons right on the Track Header!
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-
-                let slm_on = project.tracks[t_idx].slm.is_active();
-                let slm_btn = egui::Button::new(
-                    RichText::new("SLM")
-                        .font(FontId::monospace(8.0))
-                        .color(if slm_on {
-                            Color32::BLACK
-                        } else {
-                            Color32::from_rgb(175, 185, 200)
-                        })
-                        .strong(),
-                )
-                .fill(if slm_on {
-                    Color32::from_rgb(238, 92, 128)
-                } else {
-                    Color32::from_rgb(34, 38, 46)
-                })
-                .min_size(Vec2::new(26.0, 17.0));
-                let slm_resp = ui
-                    .add(slm_btn)
-                    .on_hover_text(
-                        "Soft Limiter / Field Recording Tamer (SLM) • Click to engage & tune • Right-click to toggle bypass",
-                    );
-                if slm_resp.clicked() {
-                    actions.push(TimelineAction::OpenSlm(t_idx));
-                } else if slm_resp.secondary_clicked() {
-                    actions.push(TimelineAction::ToggleSlm(t_idx));
-                }
-
-                let comp_on = project.tracks[t_idx].comp.is_active();
-                let cmp_btn = egui::Button::new(
-                    RichText::new("CMP")
-                        .font(FontId::monospace(8.0))
-                        .color(if comp_on {
-                            Color32::BLACK
-                        } else {
-                            Color32::from_rgb(175, 185, 200)
-                        })
-                        .strong(),
-                )
-                .fill(if comp_on {
-                    Color32::from_rgb(240, 165, 42)
-                } else {
-                    Color32::from_rgb(34, 38, 46)
-                })
-                .min_size(Vec2::new(26.0, 17.0));
-                if ui
-                    .add(cmp_btn)
-                    .on_hover_text("One-Knob Compressor (1:2.4 / 10ms Att / 200ms Rel)")
-                    .clicked()
-                {
-                    actions.push(TimelineAction::OpenComp(t_idx));
-                }
-
-                let eq_on = project.tracks[t_idx].eq.is_active();
-                let eq_btn = egui::Button::new(
-                    RichText::new("EQ")
-                        .font(FontId::monospace(8.0))
-                        .color(if eq_on {
-                            Color32::BLACK
-                        } else {
-                            Color32::from_rgb(175, 185, 200)
-                        })
-                        .strong(),
-                )
-                .fill(if eq_on {
-                    Color32::from_rgb(65, 195, 245)
-                } else {
-                    Color32::from_rgb(34, 38, 46)
-                })
-                .min_size(Vec2::new(21.0, 17.0));
-                if ui
-                    .add(eq_btn)
-                    .on_hover_text("3-Band Broadcast EQ (100Hz / 1.5kHz / 8kHz)")
-                    .clicked()
-                {
-                    actions.push(TimelineAction::OpenEq(t_idx));
-                }
-            });
         });
 
-        ui.add_space(4.0);
+        // Row 2: Track DSP strip — EQ, CMP, SLM on their own dedicated row right below track name!
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
 
-        // R (Multi-track Arm), M (Mute), S (Solo), SYNC buttons
+            let eq_on = project.tracks[t_idx].eq.is_active();
+            let eq_btn = egui::Button::new(
+                RichText::new("EQ")
+                    .font(FontId::monospace(9.0))
+                    .color(if eq_on {
+                        Color32::BLACK
+                    } else {
+                        Color32::from_rgb(185, 195, 210)
+                    })
+                    .strong(),
+            )
+            .fill(if eq_on {
+                Color32::from_rgb(65, 195, 245)
+            } else {
+                Color32::from_rgb(34, 38, 46)
+            })
+            .min_size(Vec2::new(34.0, 18.0));
+            if ui
+                .add(eq_btn)
+                .on_hover_text("3-Band Broadcast EQ (100Hz / 1.5kHz / 8kHz)")
+                .clicked()
+            {
+                actions.push(TimelineAction::OpenEq(t_idx));
+            }
+
+            let comp_on = project.tracks[t_idx].comp.is_active();
+            let cmp_btn = egui::Button::new(
+                RichText::new("CMP")
+                    .font(FontId::monospace(9.0))
+                    .color(if comp_on {
+                        Color32::BLACK
+                    } else {
+                        Color32::from_rgb(185, 195, 210)
+                    })
+                    .strong(),
+            )
+            .fill(if comp_on {
+                Color32::from_rgb(240, 165, 42)
+            } else {
+                Color32::from_rgb(34, 38, 46)
+            })
+            .min_size(Vec2::new(36.0, 18.0));
+            if ui
+                .add(cmp_btn)
+                .on_hover_text("One-Knob Compressor (1:2.4 / 10ms Att / 200ms Rel)")
+                .clicked()
+            {
+                actions.push(TimelineAction::OpenComp(t_idx));
+            }
+
+            let slm_on = project.tracks[t_idx].slm.is_active();
+            let slm_btn = egui::Button::new(
+                RichText::new("SLM")
+                    .font(FontId::monospace(9.0))
+                    .color(if slm_on {
+                        Color32::BLACK
+                    } else {
+                        Color32::from_rgb(185, 195, 210)
+                    })
+                    .strong(),
+            )
+            .fill(if slm_on {
+                Color32::from_rgb(238, 92, 128)
+            } else {
+                Color32::from_rgb(34, 38, 46)
+            })
+            .min_size(Vec2::new(36.0, 18.0));
+            let slm_resp = ui
+                .add(slm_btn)
+                .on_hover_text(
+                    "Soft Limiter / Field Recording Tamer (SLM) • Click to engage & tune • Right-click to toggle bypass",
+                );
+            if slm_resp.clicked() {
+                actions.push(TimelineAction::OpenSlm(t_idx));
+            } else if slm_resp.secondary_clicked() {
+                actions.push(TimelineAction::ToggleSlm(t_idx));
+            }
+        });
+
+        // Row 3: R (Multi-track Arm), M (Mute), S (Solo), SYNC buttons
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let tr = &mut project.tracks[t_idx];
@@ -1631,8 +1712,6 @@ fn draw_track_header(
                 tr.sync = !tr.sync;
             }
         });
-
-        ui.add_space(4.0);
 
         // Per-Track Audio Interface Input Selector + PC Loopback + Mono/Stereo toggle!
         {
@@ -1782,8 +1861,6 @@ fn draw_track_header(
             });
         }
 
-        ui.add_space(4.0);
-
         // Volume slider (-60 to +12 dB) — ONLY volume control as requested!
         let tr = &mut project.tracks[t_idx];
         ui.horizontal(|ui| {
@@ -1827,6 +1904,7 @@ fn draw_track_canvas(
     clip_rect: Rect,
     track_y_bounds: &[(f32, f32)],
     live_rec: Option<LiveRecPreview<'_>>,
+    is_recording: bool,
     actions: &mut Vec<TimelineAction>,
 ) {
     let is_focused = project.focused_track == t_idx;
@@ -2455,36 +2533,52 @@ fn draw_track_canvas(
                     state.selected_clip = Some((t_idx, mid_id));
                     project.sel_start = ms;
                     project.sel_end = me;
-                    project.playhead = ms;
-                    actions.push(TimelineAction::Seek(ms));
+                    if !is_recording {
+                        project.playhead = ms;
+                        actions.push(TimelineAction::Seek(ms));
+                    }
                     actions.push(TimelineAction::GraphChanged);
                 } else {
                     // Normal clip header click selects that exact clip
                     state.selected_clip = Some((t_idx, *clip_id));
                     project.sel_start = *cs;
                     project.sel_end = *ce;
-                    project.playhead = *cs;
-                    actions.push(TimelineAction::Seek(*cs));
+                    if !is_recording {
+                        project.playhead = *cs;
+                        actions.push(TimelineAction::Seek(*cs));
+                    }
                 }
             } else if mods.alt {
                 // Alt+Click on clip selects that clip (QEP shortcut!)
                 state.selected_auto_points = None;
                 project.select_only_track(t_idx);
                 let s = state.x_to_sample(pos.x, rect.left());
-                project.playhead = s;
-                project.select_current_clip();
+                if !is_recording {
+                    project.playhead = s;
+                    project.select_current_clip();
+                } else if let Some(c) = project.tracks[t_idx]
+                    .clips
+                    .iter()
+                    .find(|c| s >= c.timeline_start && s <= c.timeline_end())
+                {
+                    project.sel_start = c.timeline_start;
+                    project.sel_end = c.timeline_end();
+                }
             } else if mods.shift {
                 // Shift+Click extends multi-track selection range to this track
                 state.selected_auto_points = None;
                 project.select_track_range(project.focused_track, t_idx);
             } else {
-                // Plain click away from dots focuses track, clears auto-point selection, and moves Playhead
+                // Plain click away from dots focuses track, clears auto-point selection,
+                // and moves Playhead (except while recording, so live recording never desyncs!)
                 state.selected_auto_points = None;
                 project.select_only_track(t_idx);
                 state.selected_clip = None;
-                let s = state.x_to_sample(pos.x, rect.left());
-                project.playhead = s;
-                actions.push(TimelineAction::Seek(s));
+                if !is_recording {
+                    let s = state.x_to_sample(pos.x, rect.left());
+                    project.playhead = s;
+                    actions.push(TimelineAction::Seek(s));
+                }
             }
         }
     }
@@ -2599,12 +2693,14 @@ fn draw_track_canvas(
                 let s = state.x_to_sample(pos.x, rect.left());
                 project.sel_start = s;
                 project.sel_end = s;
-                project.playhead = s;
+                if !is_recording {
+                    project.playhead = s;
+                    actions.push(TimelineAction::Seek(s));
+                }
                 state.drag_mode = DragMode::SelectRange {
                     anchor_sample: s,
                     anchor_track: t_idx,
                 };
-                actions.push(TimelineAction::Seek(s));
             }
         }
     }
@@ -3144,6 +3240,8 @@ fn draw_project_minimap(
     state: &mut TimelineState,
     rect: Rect,
     wave_w: f32,
+    is_playing_or_rec: bool,
+    live_recs: &[LiveRecPreview<'_>],
 ) {
     let p = ui.painter().with_clip_rect(rect);
     p.rect_filled(rect, Rounding::same(2.0), Color32::from_rgb(9, 11, 15));
@@ -3246,6 +3344,22 @@ fn draw_project_minimap(
                 p.line_segment([Pos2::new(px_f, y_top), Pos2::new(px_f, y_bot)], stroke);
             }
         }
+
+        // Live red recording region on minimap so you can always see active recording while browsing the past!
+        if let Some(rec) = live_recs.iter().find(|r| r.track_idx == ti) {
+            if !rec.samples.is_empty() {
+                let r_end = rec.start_sample + rec.samples.len() as u64;
+                let rx0 = (rect.left() + (rec.start_sample as f64 / total) as f32 * map_w)
+                    .clamp(rect.left(), rect.right());
+                let rx1 = (rect.left() + (r_end as f64 / total) as f32 * map_w)
+                    .clamp(rect.left(), rect.right());
+                p.rect_filled(
+                    Rect::from_min_max(Pos2::new(rx0, ly0), Pos2::new(rx1.max(rx0 + 1.5), ly1)),
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(235, 55, 55, 130),
+                );
+            }
+        }
     }
 
     // Subtle orange marker ticks on minimap
@@ -3296,11 +3410,14 @@ fn draw_project_minimap(
         Stroke::new(1.5_f32, Color32::WHITE),
     );
 
-    // Click/drag on minimap to pan view instantaneously
+    // Click/drag on minimap to pan view instantaneously (auto-pauses Follow Playhead!)
     let resp = ui.interact(rect, ui.id().with("project_minimap"), Sense::click_and_drag());
     if resp.clicked() || resp.dragged() {
         if let Some(pos) = resp.interact_pointer_pos() {
             state.drag_mode = DragMode::PanMinimap;
+            if is_playing_or_rec && state.follow_playhead {
+                state.follow_playhead = false;
+            }
             let frac = ((pos.x - rect.left()) / map_w).clamp(0.0, 1.0) as f64;
             let center_s = frac * total;
             state.view_start_sample = (center_s - view_span * 0.5).max(0.0);
@@ -3320,3 +3437,33 @@ fn draw_dashed_vline(painter: &egui::Painter, x: f32, y0: f32, y1: f32, stroke: 
 // Keep Arc import utilized cleanly
 #[allow(dead_code)]
 fn _keep_arc(_: Option<Arc<AudioBuffer>>) {}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    #[test]
+    fn test_logic_style_follow_playhead_recording_and_snap() {
+        let mut st = TimelineState::default();
+        st.samples_per_px = 100.0; // 1000px viewport => 100_000 samples span
+        st.view_start_sample = 0.0;
+
+        // Playhead inside first 80% during recording -> viewport stays calm at 0
+        st.follow_playhead_live(50_000, 1000.0, true);
+        assert_eq!(st.view_start_sample, 0.0);
+
+        // Playhead passes 80% (e.g. 90_000) -> smoothly rolls keeping playhead anchored at 80% (800px)
+        st.follow_playhead_live(90_000, 1000.0, true);
+        assert!((st.view_start_sample - 10_000.0).abs() < 1e-6);
+
+        // User pans far back into the past (view_start = 0) while playhead is at 250_000,
+        // then re-engages Follow Playhead via ` -> snaps playhead to 80% (view_start = 170_000)
+        st.view_start_sample = 0.0;
+        st.snap_follow_to_playhead(250_000, 1000.0, true);
+        assert!((st.view_start_sample - 170_000.0).abs() < 1e-6);
+
+        // During playback, looping back before view_start snaps cleanly with 15% left margin
+        st.follow_playhead_live(20_000, 1000.0, false);
+        assert!((st.view_start_sample - 5_000.0).abs() < 1e-6);
+    }
+}

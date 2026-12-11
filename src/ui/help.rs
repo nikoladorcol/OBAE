@@ -15,7 +15,8 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
             ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
             ("⌥R", "Arm / Disarm Focused Track"),
-            ("L  /  B / N", "Loop Playback  /  Scrub -0.5× / +0.5×"),
+            ("L  /  B / N", "Loop Playback (incl. Scrub)  /  Scrub -0.5× / +0.5×"),
+            ("`  (Backtick)", "Toggle Follow Playhead (Catch / Scroll in Play)"),
             ("⌘G", "Go to Timecode..."),
         ],
     ),
@@ -89,7 +90,8 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
             ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
             ("Alt+R", "Arm / Disarm Focused Track"),
-            ("L  /  B / N", "Loop Playback  /  Scrub -0.5× / +0.5×"),
+            ("L  /  B / N", "Loop Playback (incl. Scrub)  /  Scrub -0.5× / +0.5×"),
+            ("`  (Backtick)", "Toggle Follow Playhead (Catch / Scroll in Play)"),
             ("Ctrl+G", "Go to Timecode..."),
         ],
     ),
@@ -487,7 +489,12 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "L  /  B / N:",
-                                    "Toggle dynamic Loop (updates live as you drag S/E)  /  Scrub backward -0.5× or forward +0.5×.",
+                                    "Toggle dynamic Loop (updates live as you drag S/E, also works in Scrub)  /  Scrub backward -0.5× or forward +0.5×.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "`  (Follow Playhead / ▶| FOLLOW):",
+                                    "Toggle Logic-style Follow Playhead. When ON, the timeline rolls smoothly with the playhead near the right edge. Scrolling horizontally or dragging the Minimap automatically pauses Follow so you can inspect earlier audio or edit automation freely; press ` (or click ▶| FOLLOW) to snap straight back to the live playhead!",
                                 );
                                 guide_h2(ui, "Broadcast Audition Keys (1–6)");
                                 guide_p(
@@ -539,7 +546,12 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 );
                                 guide_bullet(
                                     ui,
-                                    "5. Stop & Commit:",
+                                    "5. Browse & Edit While Recording (` Follow Playhead):",
+                                    "While recording, scroll back or click the Minimap to inspect earlier waveforms or tweak volume automation on another track — Follow Playhead pauses automatically and your live recording playhead is never disturbed. Press ` (or click ▶| FOLLOW) to snap back to the live red recording waveform!",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "6. Stop & Commit:",
                                     "Press Space, S, or Esc to finish and commit all simultaneously recorded tracks in a single Undo step.",
                                 );
                             }
