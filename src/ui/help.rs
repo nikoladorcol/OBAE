@@ -551,8 +551,8 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 );
                                 guide_bullet(
                                     ui,
-                                    "6. Stop & Commit:",
-                                    "Press Space, S, or Esc to finish and commit all simultaneously recorded tracks in a single Undo step.",
+                                    "6. Stop & Commit (Broadcast Safety Lock):",
+                                    "Press Space (or click ■ Stop) to finish and commit all simultaneously recorded tracks in a single Undo step. All other playback/audition keys (1–6, B/N, P, S, Esc, Clip List preview) are locked out while recording so an accidental keypress can never interrupt a live take.",
                                 );
                             }
                             4 => {

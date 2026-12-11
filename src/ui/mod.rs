@@ -225,6 +225,14 @@ impl ObaeApp {
         }
     }
 
+    fn is_recording_active(&self) -> bool {
+        self.active_rec.is_some()
+            || matches!(
+                self.engine.shared.get_status(),
+                TransportStatus::Recording | TransportStatus::RecordingPreRoll
+            )
+    }
+
     // -------------------------------------------------------------------------
     // Transport & QEP Advanced Playback Operations
     // -------------------------------------------------------------------------
@@ -237,7 +245,10 @@ impl ObaeApp {
     }
 
     fn play_normal(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording in progress — press Space to stop");
+            return;
+        }
         self.scrub_speed = 0.0;
         let loop_range = if self.project.loop_enabled {
             self.project.selection_range()
@@ -272,12 +283,8 @@ impl ObaeApp {
     }
 
     fn toggle_arm_record(&mut self, from_marker: bool) {
-        let st = self.engine.shared.get_status();
-        if matches!(
-            st,
-            TransportStatus::Recording | TransportStatus::RecordingPreRoll
-        ) {
-            self.stop_all();
+        if self.is_recording_active() {
+            self.set_status("● Recording in progress — press Space to stop");
             return;
         }
         let target = if from_marker {
@@ -334,6 +341,9 @@ impl ObaeApp {
 
     /// `Enter`: alternates Playhead between Selection Start marker (`sel_start`) and Track Beginning (`0`).
     fn enter_return_toggle(&mut self) {
+        if self.is_recording_active() {
+            return;
+        }
         let vp_w = self.timeline.last_tracks_rect.width().max(800.0);
         let start = self.project.sel_start;
         let target = if start > 0 && self.project.playhead != start {
@@ -348,7 +358,10 @@ impl ObaeApp {
 
     /// `1`: Play Selection (`Start → End`)
     fn play_selection(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         let Some((s, e)) = self.project.selection_range() else {
             self.set_status("No selection set (use Ctrl+Enter / Alt+Enter or drag on track)");
             return;
@@ -362,7 +375,10 @@ impl ObaeApp {
 
     /// `2`: Play Over Selection (`Start-T → Start`, seamless micro-crossfade jump, `End → End+T`)
     fn play_over_selection(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         let Some((s, e)) = self.project.selection_range() else {
             self.set_status("No selection set for Play Over Selection");
             return;
@@ -381,7 +397,10 @@ impl ObaeApp {
 
     /// `3`: Play Before Selection (`Start-T → Start`)
     fn play_before_selection(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         let s = self.project.sel_start.min(self.project.sel_end);
         let t = self.project.audition_samples();
         let start = s.saturating_sub(t);
@@ -398,7 +417,10 @@ impl ObaeApp {
 
     /// `4`: Play After Selection (`End → End+T`)
     fn play_after_selection(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         let e = self.project.sel_start.max(self.project.sel_end);
         let t = self.project.audition_samples();
         let end = (e + t).min(self.project.total_length());
@@ -414,7 +436,10 @@ impl ObaeApp {
 
     /// `5`: Play Start of Selection (`Start → min(End, Start+T)`)
     fn play_start_of_selection(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         let Some((s, e)) = self.project.selection_range() else {
             return;
         };
@@ -429,7 +454,10 @@ impl ObaeApp {
 
     /// `6`: Play End of Selection (`max(Start, End-T) → End`)
     fn play_end_of_selection(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         let Some((s, e)) = self.project.selection_range() else {
             return;
         };
@@ -444,7 +472,10 @@ impl ObaeApp {
 
     /// `Ctrl+J`: Audition Jump — start playing `T` seconds before selection continuously
     fn audition_jump(&mut self) {
-        self.finish_active_recording();
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         let s = self.project.sel_start.min(self.project.sel_end);
         let t = self.project.audition_samples();
         let start = s.saturating_sub(t);
@@ -1287,8 +1318,20 @@ impl ObaeApp {
                     self.enter_return_toggle();
                 }
             }
-            QepShortcut::Pause => self.engine.send(TransportCommand::PauseToggle),
-            QepShortcut::StopOrDisarm => self.stop_all(),
+            QepShortcut::Pause => {
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
+                } else {
+                    self.engine.send(TransportCommand::PauseToggle);
+                }
+            }
+            QepShortcut::StopOrDisarm => {
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
+                } else {
+                    self.stop_all();
+                }
+            }
             QepShortcut::ArmRecordToggle => self.toggle_arm_record(false),
             QepShortcut::ArmRecordMarkerToggle => self.toggle_arm_record(true),
             QepShortcut::ShowShortcuts => self.show_shortcuts_dialog = !self.show_shortcuts_dialog,
@@ -1296,45 +1339,63 @@ impl ObaeApp {
                 self.project.loop_enabled = !self.project.loop_enabled;
             }
             QepShortcut::Rewind => {
-                self.scrub_speed = -5.0;
-                self.engine.send(TransportCommand::PlayScrub {
-                    from: self.project.playhead,
-                    speed: -5.0,
-                });
-            }
-            QepShortcut::Forward => {
-                self.scrub_speed = 5.0;
-                self.engine.send(TransportCommand::PlayScrub {
-                    from: self.project.playhead,
-                    speed: 5.0,
-                });
-            }
-            QepShortcut::ScrubDecrease => {
-                self.scrub_speed = (self.scrub_speed - 0.5).clamp(-2.0, 2.0);
-                if self.scrub_speed.abs() < 0.05 {
-                    self.stop_all();
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
                 } else {
+                    self.scrub_speed = -5.0;
                     self.engine.send(TransportCommand::PlayScrub {
                         from: self.project.playhead,
-                        speed: self.scrub_speed,
+                        speed: -5.0,
                     });
+                }
+            }
+            QepShortcut::Forward => {
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
+                } else {
+                    self.scrub_speed = 5.0;
+                    self.engine.send(TransportCommand::PlayScrub {
+                        from: self.project.playhead,
+                        speed: 5.0,
+                    });
+                }
+            }
+            QepShortcut::ScrubDecrease => {
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
+                } else {
+                    self.scrub_speed = (self.scrub_speed - 0.5).clamp(-2.0, 2.0);
+                    if self.scrub_speed.abs() < 0.05 {
+                        self.stop_all();
+                    } else {
+                        self.engine.send(TransportCommand::PlayScrub {
+                            from: self.project.playhead,
+                            speed: self.scrub_speed,
+                        });
+                    }
                 }
             }
             QepShortcut::ScrubIncrease => {
-                self.scrub_speed = (self.scrub_speed + 0.5).clamp(-2.0, 2.0);
-                if self.scrub_speed.abs() < 0.05 {
-                    self.stop_all();
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
                 } else {
-                    self.engine.send(TransportCommand::PlayScrub {
-                        from: self.project.playhead,
-                        speed: self.scrub_speed,
-                    });
+                    self.scrub_speed = (self.scrub_speed + 0.5).clamp(-2.0, 2.0);
+                    if self.scrub_speed.abs() < 0.05 {
+                        self.stop_all();
+                    } else {
+                        self.engine.send(TransportCommand::PlayScrub {
+                            from: self.project.playhead,
+                            speed: self.scrub_speed,
+                        });
+                    }
                 }
             }
             QepShortcut::GoToTime => {
-                self.goto_input =
-                    format_timecode_full(self.project.playhead, self.project.sample_rate);
-                self.show_goto_dialog = true;
+                if !self.is_recording_active() {
+                    self.goto_input =
+                        format_timecode_full(self.project.playhead, self.project.sample_rate);
+                    self.show_goto_dialog = true;
+                }
             }
 
             // Advanced Playback 1..6 + F5/F6 + Ctrl+J
@@ -1356,12 +1417,16 @@ impl ObaeApp {
 
             // Clip list playback & I/O
             QepShortcut::PlayClipList => {
-                if let Some(id) = self.project.selected_clip_list_id {
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
+                } else if let Some(id) = self.project.selected_clip_list_id {
                     self.play_clip_list_item(id);
                 }
             }
             QepShortcut::PlayStopClipList => {
-                if self.engine.shared.get_status() == TransportStatus::ClipPreview {
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
+                } else if self.engine.shared.get_status() == TransportStatus::ClipPreview {
                     self.stop_all();
                 } else if let Some(id) = self.project.selected_clip_list_id {
                     self.play_clip_list_item(id);
@@ -1401,58 +1466,68 @@ impl ObaeApp {
                 self.start_bg_copy_inverted_to_clip_list();
             }
 
-            // Three Cursors Navigation
-            QepShortcut::PlayCursorPrevFrame => {
+            // Three Cursors Navigation (Playhead seek keys are safely ignored while recording!)
+            QepShortcut::PlayCursorPrevFrame if !self.is_recording_active() => {
                 self.project.playhead = self.project.playhead.saturating_sub(frame_step);
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
-            QepShortcut::PlayCursorNextFrame => {
+            QepShortcut::PlayCursorNextFrame if !self.is_recording_active() => {
                 self.project.playhead = self.project.playhead.saturating_add(frame_step);
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
-            QepShortcut::PlayCursorFastPrev => {
+            QepShortcut::PlayCursorFastPrev if !self.is_recording_active() => {
                 self.project.playhead = self.project.playhead.saturating_sub(fast_step);
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
-            QepShortcut::PlayCursorFastNext => {
+            QepShortcut::PlayCursorFastNext if !self.is_recording_active() => {
                 self.project.playhead = self.project.playhead.saturating_add(fast_step);
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
-            QepShortcut::PlayCursorToStart => {
+            QepShortcut::PlayCursorToStart if !self.is_recording_active() => {
                 self.project.playhead = self.project.sel_start;
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
-            QepShortcut::PlayCursorToEnd => {
+            QepShortcut::PlayCursorToEnd if !self.is_recording_active() => {
                 self.project.playhead = self.project.sel_end;
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
-            QepShortcut::PlayCursorToBegin => {
+            QepShortcut::PlayCursorToBegin if !self.is_recording_active() => {
                 self.project.playhead = 0;
                 self.engine.send(TransportCommand::Seek(0));
                 self.timeline.ensure_visible(0, vp_w);
             }
-            QepShortcut::PlayCursorToProjectEnd => {
+            QepShortcut::PlayCursorToProjectEnd if !self.is_recording_active() => {
                 let end = self.project.content_end();
                 self.project.playhead = end;
                 self.engine.send(TransportCommand::Seek(end));
                 self.timeline.ensure_visible(end, vp_w);
             }
-            QepShortcut::PlayCursorPrevClip => {
+            QepShortcut::PlayCursorPrevClip if !self.is_recording_active() => {
                 self.project.jump_prev_clip();
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
-            QepShortcut::PlayCursorNextClip => {
+            QepShortcut::PlayCursorNextClip if !self.is_recording_active() => {
                 self.project.jump_next_clip();
                 self.engine.send(TransportCommand::Seek(self.project.playhead));
                 self.timeline.ensure_visible(self.project.playhead, vp_w);
             }
+            QepShortcut::PlayCursorPrevFrame
+            | QepShortcut::PlayCursorNextFrame
+            | QepShortcut::PlayCursorFastPrev
+            | QepShortcut::PlayCursorFastNext
+            | QepShortcut::PlayCursorToStart
+            | QepShortcut::PlayCursorToEnd
+            | QepShortcut::PlayCursorToBegin
+            | QepShortcut::PlayCursorToProjectEnd
+            | QepShortcut::PlayCursorPrevClip
+            | QepShortcut::PlayCursorNextClip => {}
 
             QepShortcut::StartCursorPrevFrame => {
                 self.project.sel_start = self.project.sel_start.saturating_sub(frame_step);
@@ -1515,17 +1590,21 @@ impl ObaeApp {
                 ));
             }
             QepShortcut::PrevMarker => {
-                if let Some(m) = self.project.prev_marker(self.project.playhead) {
-                    self.project.playhead = m;
-                    self.engine.send(TransportCommand::Seek(m));
-                    self.timeline.ensure_visible(m, vp_w);
+                if !self.is_recording_active() {
+                    if let Some(m) = self.project.prev_marker(self.project.playhead) {
+                        self.project.playhead = m;
+                        self.engine.send(TransportCommand::Seek(m));
+                        self.timeline.ensure_visible(m, vp_w);
+                    }
                 }
             }
             QepShortcut::NextMarker => {
-                if let Some(m) = self.project.next_marker(self.project.playhead) {
-                    self.project.playhead = m;
-                    self.engine.send(TransportCommand::Seek(m));
-                    self.timeline.ensure_visible(m, vp_w);
+                if !self.is_recording_active() {
+                    if let Some(m) = self.project.next_marker(self.project.playhead) {
+                        self.project.playhead = m;
+                        self.engine.send(TransportCommand::Seek(m));
+                        self.timeline.ensure_visible(m, vp_w);
+                    }
                 }
             }
 
@@ -1732,6 +1811,10 @@ impl ObaeApp {
     }
 
     fn play_clip_list_item(&mut self, id: u64) {
+        if self.is_recording_active() {
+            self.set_status("● Recording locked — press Space to stop");
+            return;
+        }
         if let Some(item) = self.project.clip_list.iter().find(|c| c.id == id) {
             self.engine.send(TransportCommand::PlayClipPreview {
                 buffer: item.buffer.clone(),
@@ -2326,9 +2409,9 @@ impl eframe::App for ObaeApp {
                                 self.play_stop_or_roll_record();
                             }
                             if ui.button("⏸").on_hover_text("Pause (P)").clicked() {
-                                self.engine.send(TransportCommand::PauseToggle);
+                                self.handle_shortcut(QepShortcut::Pause);
                             }
-                            if ui.button("■ Stop").on_hover_text("Stop / Disarm (S / Esc)").clicked() {
+                            if ui.button("■ Stop").on_hover_text("Stop / Disarm").clicked() {
                                 self.stop_all();
                             }
                             if ui.button("▶▶").on_hover_text("Fast Forward 5x").clicked() {

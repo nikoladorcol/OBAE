@@ -93,7 +93,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
    - Press **`R`** (or click `● ARM REC (R)`) to arm transport recording at the Playhead, then press **`Space`** to roll!
    - **Record from Next Marker (Pre-Roll Punch-In):** Drop a marker with `M` where you want recording to punch in, place the Playhead earlier, press **`T`** (`● ARM MARKER (T)`), then press **`Space`**. OBAE plays back pre-roll audio and automatically punches into record at the marker!
 5. **Inspect Past Audio / Edit Automation While Recording:** You can freely scroll back in time or drag the Minimap while recording — **Follow Playhead** automatically pauses (and clicking tracks/automation never disturbs the live recording playhead). Press **`` ` ``** or click **`▶| FOLLOW (\`)`** to jump back to the live red recording waveform.
-6. Press **`Space`**, **`S`**, or **`Esc`** to stop and commit all recorded tracks in a single Undo step.
+6. Press **`Space`** (or click **`■ Stop`**) to stop and commit all recorded tracks in a single Undo step. *(Broadcast Safety Lock: while recording is active, all other playback/audition controls — `1`–`6`, `B`/`N`, `P`, `S`, `Esc`, `◀◀`/`▶▶`, and Clip List preview — are ignored so an accidental keypress can never abort a live take.)*
 
 ---
 

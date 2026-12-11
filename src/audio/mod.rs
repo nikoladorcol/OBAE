@@ -820,6 +820,11 @@ fn build_output_stream(
     let mut render_frame = move || -> (f32, f32) {
         // Process any queued transport commands (lock-free)
         while let Ok(cmd) = cmd_rx.pop() {
+            // Broadcast safety lock: while recording (or pre-roll), ONLY Stop can end recording!
+            // Ignore all playback, audition (1-6), scrub, pause, clip preview, and seek commands.
+            if matches!(rt.mode, RtMode::Recording { .. }) && !matches!(cmd, TransportCommand::Stop) {
+                continue;
+            }
             match cmd {
                 TransportCommand::Stop => {
                     rt.mode = RtMode::Stopped;
