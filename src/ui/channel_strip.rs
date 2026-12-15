@@ -22,12 +22,12 @@ pub fn draw_eq_window(
         .default_width(245.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("3-BAND EQ")
-                        .font(FontId::monospace(10.5))
-                        .color(Color32::from_rgb(130, 210, 250))
-                        .strong(),
-                );
+                if ui
+                    .checkbox(&mut track.eq.enabled, RichText::new("Active").strong())
+                    .changed()
+                {
+                    changed = true;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .small_button("Reset")
@@ -40,26 +40,11 @@ pub fn draw_eq_window(
                         };
                         changed = true;
                     }
-                    let on_btn = egui::Button::new(
-                        RichText::new(if track.eq.enabled { "ON" } else { "BYP" })
-                            .font(FontId::monospace(10.0))
-                            .color(if track.eq.enabled {
-                                Color32::BLACK
-                            } else {
-                                Color32::from_rgb(165, 175, 190)
-                            })
-                            .strong(),
-                    )
-                    .small()
-                    .fill(if track.eq.enabled {
-                        Color32::from_rgb(65, 195, 245)
-                    } else {
-                        Color32::from_rgb(34, 38, 46)
-                    });
-                    if ui.add(on_btn).clicked() {
-                        track.eq.enabled = !track.eq.enabled;
-                        changed = true;
-                    }
+                    ui.label(
+                        RichText::new("3-Band EQ")
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(130, 210, 250)),
+                    );
                 });
             });
 
@@ -129,12 +114,29 @@ pub fn draw_comp_window(
         .id(egui::Id::new("qep_comp_window"))
         .open(open)
         .resizable(false)
-        .default_width(170.0)
+        .default_width(185.0)
         .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut track.comp.enabled, RichText::new("Active").strong())
+                    .changed()
+                {
+                    if track.comp.enabled && track.comp.amount < 0.01 {
+                        track.comp.amount = 0.35;
+                    }
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("1:{:.1}", TrackCompSettings::RATIO))
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(245, 180, 65)),
+                    );
+                });
+            });
             ui.label(
                 RichText::new(format!(
-                    "1:{:.1} • {:.0}ms Att • {:.0}ms Rel",
-                    TrackCompSettings::RATIO,
+                    "{:.0}ms Att • {:.0}ms Rel",
                     TrackCompSettings::ATTACK_MS,
                     TrackCompSettings::RELEASE_MS
                 ))
@@ -144,10 +146,13 @@ pub fn draw_comp_window(
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if draw_rotary_one_knob(ui, &mut track.comp.amount) {
+                    if track.comp.amount > 0.005 {
+                        track.comp.enabled = true;
+                    }
                     changed = true;
                 }
                 ui.add_space(8.0);
-                draw_gr_meter(ui, gr_db);
+                draw_gr_meter(ui, if track.comp.enabled { gr_db } else { 0.0 });
             });
         });
 
@@ -606,25 +611,36 @@ pub fn draw_master_comp_window(
         .id(egui::Id::new("obae_master_comp_window"))
         .open(open)
         .resizable(false)
-        .default_width(170.0)
+        .default_width(185.0)
         .show(ctx, |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "MASTER • 1:{:.1} • {:.0}ms / {:.0}ms",
-                    TrackCompSettings::RATIO,
-                    TrackCompSettings::ATTACK_MS,
-                    TrackCompSettings::RELEASE_MS
-                ))
-                .font(FontId::monospace(9.0))
-                .color(Color32::from_rgb(145, 158, 175)),
-            );
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut master.comp.enabled, RichText::new("Active").strong())
+                    .changed()
+                {
+                    if master.comp.enabled && master.comp.amount < 0.01 {
+                        master.comp.amount = 0.35;
+                    }
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("MASTER 1:{:.1}", TrackCompSettings::RATIO))
+                            .font(FontId::monospace(9.0))
+                            .color(Color32::from_rgb(245, 180, 65)),
+                    );
+                });
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if draw_rotary_one_knob(ui, &mut master.comp.amount) {
+                    if master.comp.amount > 0.005 {
+                        master.comp.enabled = true;
+                    }
                     changed = true;
                 }
                 ui.add_space(8.0);
-                draw_gr_meter(ui, gr_db);
+                draw_gr_meter(ui, if master.comp.enabled { gr_db } else { 0.0 });
             });
         });
 

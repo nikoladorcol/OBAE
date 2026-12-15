@@ -3115,7 +3115,10 @@ mod tests {
 
         // 3) One-Knob 1:2.4 Compressor reduces gain on loud signal (10ms attack / 200ms release)
         dsp.reset();
-        let comp = TrackCompSettings { amount: 0.6 }; // Threshold = -21.6 dB
+        let comp = TrackCompSettings {
+            enabled: true,
+            amount: 0.6,
+        }; // Threshold = -21.6 dB
         for _ in 0..4800 {
             let _ = dsp.process_sample(0.8, 0.8, TrackEqSettings::default(), comp);
         }

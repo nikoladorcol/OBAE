@@ -31,6 +31,10 @@ impl TrackEqSettings {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// One-Knob Broadcast Compressor settings per track:
 /// Fixed radio broadcast ballistics:
 /// - Ratio:   1 : 2.4 (2.4 : 1)
@@ -39,13 +43,18 @@ impl TrackEqSettings {
 /// Single control `amount` in `0.0 ..= 1.0` (0% = Off/Bypass, 100% = full compression).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackCompSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// 0.0 (Off) ..= 1.0 (100%)
     pub amount: f32,
 }
 
 impl Default for TrackCompSettings {
     fn default() -> Self {
-        Self { amount: 0.0 }
+        Self {
+            enabled: false,
+            amount: 0.0,
+        }
     }
 }
 
@@ -55,7 +64,7 @@ impl TrackCompSettings {
     pub const RELEASE_MS: f32 = 200.0;
 
     pub fn is_active(&self) -> bool {
-        self.amount > 0.005
+        self.enabled && self.amount > 0.005
     }
 
     /// Maps one-knob 0..1 to threshold 0 dB .. -36 dB.

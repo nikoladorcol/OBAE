@@ -22,7 +22,9 @@ pub enum TimelineAction {
     RemoveTrack(usize),
     RemoveSelectedTracks,
     OpenEq(usize),
+    ToggleEq(usize),
     OpenComp(usize),
+    ToggleComp(usize),
     OpenSlm(usize),
     ToggleSlm(usize),
     OpenReverb(usize),
@@ -1560,7 +1562,7 @@ fn draw_track_header(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
 
-            let eq_on = project.tracks[t_idx].eq.is_active();
+            let eq_on = project.tracks[t_idx].eq.enabled;
             let eq_btn = egui::Button::new(
                 RichText::new("EQ")
                     .font(FontId::monospace(9.0))
@@ -1577,12 +1579,13 @@ fn draw_track_header(
                 Color32::from_rgb(34, 38, 46)
             })
             .min_size(Vec2::new(34.0, 18.0));
-            if ui
+            let eq_resp = ui
                 .add(eq_btn)
-                .on_hover_text("3-Band Broadcast EQ (100Hz / 1.5kHz / 8kHz)")
-                .clicked()
-            {
+                .on_hover_text("3-Band Broadcast EQ (100Hz / 1.5kHz / 8kHz) • Right-click to toggle bypass");
+            if eq_resp.clicked() {
                 actions.push(TimelineAction::OpenEq(t_idx));
+            } else if eq_resp.secondary_clicked() {
+                actions.push(TimelineAction::ToggleEq(t_idx));
             }
 
             let comp_on = project.tracks[t_idx].comp.is_active();
@@ -1602,12 +1605,13 @@ fn draw_track_header(
                 Color32::from_rgb(34, 38, 46)
             })
             .min_size(Vec2::new(36.0, 18.0));
-            if ui
+            let cmp_resp = ui
                 .add(cmp_btn)
-                .on_hover_text("One-Knob Compressor (1:2.4 / 10ms Att / 200ms Rel)")
-                .clicked()
-            {
+                .on_hover_text("One-Knob Compressor (1:2.4 / 10ms Att / 200ms Rel) • Right-click to toggle bypass");
+            if cmp_resp.clicked() {
                 actions.push(TimelineAction::OpenComp(t_idx));
+            } else if cmp_resp.secondary_clicked() {
+                actions.push(TimelineAction::ToggleComp(t_idx));
             }
 
             let slm_on = project.tracks[t_idx].slm.is_active();

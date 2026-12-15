@@ -3280,11 +3280,42 @@ impl eframe::App for ObaeApp {
                         self.open_eq_track = Some(t_idx);
                     }
                 }
+                TimelineAction::ToggleEq(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        let tr = &mut self.project.tracks[t_idx];
+                        tr.eq.enabled = !tr.eq.enabled;
+                        let on = tr.eq.enabled;
+                        self.project.modified = true;
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Track {} 3-Band EQ: {}",
+                            t_idx + 1,
+                            if on { "ON" } else { "Bypassed" }
+                        ));
+                    }
+                }
                 TimelineAction::OpenComp(t_idx) => {
                     if self.open_comp_track == Some(t_idx) {
                         self.open_comp_track = None;
                     } else {
                         self.open_comp_track = Some(t_idx);
+                    }
+                }
+                TimelineAction::ToggleComp(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        let tr = &mut self.project.tracks[t_idx];
+                        tr.comp.enabled = !tr.comp.enabled;
+                        if tr.comp.enabled && tr.comp.amount < 0.01 {
+                            tr.comp.amount = 0.35;
+                        }
+                        let on = tr.comp.enabled;
+                        self.project.modified = true;
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Track {} Compressor (CMP): {}",
+                            t_idx + 1,
+                            if on { "ON" } else { "Bypassed" }
+                        ));
                     }
                 }
                 TimelineAction::OpenSlm(t_idx) => {
