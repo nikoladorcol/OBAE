@@ -1,13 +1,13 @@
 use crate::audio::{format_input_mono_label, format_input_stereo_label};
 use crate::model::project::{MonoSource, Project};
 use crate::model::{
-    db_to_linear, format_timecode_parts, AudioBuffer, MAX_DB, MAX_TRACKS, MIN_DB,
+    db_to_linear, eval_fade_curve, format_timecode_parts, AudioBuffer, MAX_DB, MAX_TRACKS, MIN_DB,
 };
 use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Ui, Vec2};
 use std::sync::Arc;
 
 pub const TRACK_HEADER_WIDTH: f32 = 196.0;
-pub const TRACK_DEFAULT_MIN_HEIGHT: f32 = 138.0; // Guarantees all 5 track controls (incl. VOL bar) stay visible
+pub const TRACK_DEFAULT_MIN_HEIGHT: f32 = 158.0; // Guarantees all 6 track control rows (incl. VOL + RVB/DLY) stay visible
 pub const TRACK_MANUAL_MIN_HEIGHT: f32 = 76.0;   // Users can still manually shrink tracks smaller if desired
 pub const RULER_HEIGHT: f32 = 24.0;
 pub const MARKER_LANE_HEIGHT: f32 = 20.0;
@@ -25,6 +25,10 @@ pub enum TimelineAction {
     OpenComp(usize),
     OpenSlm(usize),
     ToggleSlm(usize),
+    OpenReverb(usize),
+    ToggleReverb(usize),
+    OpenDelay(usize),
+    ToggleDelay(usize),
     OpenMasterEq,
     OpenMasterComp,
     OpenMasterLimiter,
@@ -104,6 +108,26 @@ enum DragMode {
         track_idx: usize,
         start_y: f32,
         start_height: f32,
+    },
+    FadeInLength {
+        track: usize,
+        clip_id: u64,
+    },
+    FadeOutLength {
+        track: usize,
+        clip_id: u64,
+    },
+    FadeInCurve {
+        track: usize,
+        clip_id: u64,
+        start_y: f32,
+        start_curve: f32,
+    },
+    FadeOutCurve {
+        track: usize,
+        clip_id: u64,
+        start_y: f32,
+        start_curve: f32,
     },
     PanMinimap,
 }
@@ -490,7 +514,7 @@ pub fn draw_timeline(
                         .fill(Color32::from_rgb(32, 82, 54))
                         .small(),
                     )
-                    .on_hover_text("Add Track (max 6)")
+                    .on_hover_text("Add Track (max 16)")
                     .clicked()
                 {
                     actions.push(TimelineAction::AddTrack);
@@ -1331,7 +1355,7 @@ fn draw_track_header(
         if ui
             .add_enabled(
                 project.tracks.len() < MAX_TRACKS,
-                egui::Button::new("Add Track (max 6)"),
+                egui::Button::new("Add Track (max 16)"),
             )
             .clicked()
         {
@@ -1891,6 +1915,63 @@ fn draw_track_header(
                     .color(Color32::from_rgb(175, 190, 205)),
             );
         });
+
+        // Row 6: Per-Track Reverb (RVB) & Delay (DLY) buttons right below Volume bar!
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            let rvb_on = project.tracks[t_idx].reverb.is_active();
+            let rvb_btn = egui::Button::new(
+                RichText::new("RVB")
+                    .font(FontId::monospace(9.0))
+                    .color(if rvb_on {
+                        Color32::BLACK
+                    } else {
+                        Color32::from_rgb(185, 195, 210)
+                    })
+                    .strong(),
+            )
+            .fill(if rvb_on {
+                Color32::from_rgb(172, 128, 255)
+            } else {
+                Color32::from_rgb(34, 38, 46)
+            })
+            .min_size(Vec2::new(44.0, 18.0));
+            let rvb_resp = ui
+                .add(rvb_btn)
+                .on_hover_text("Stereo Reverb (Short / Long, Wet/Dry, Reverb Time) • Right-click to toggle bypass");
+            if rvb_resp.clicked() {
+                actions.push(TimelineAction::OpenReverb(t_idx));
+            } else if rvb_resp.secondary_clicked() {
+                actions.push(TimelineAction::ToggleReverb(t_idx));
+            }
+
+            let dly_on = project.tracks[t_idx].delay.is_active();
+            let dly_btn = egui::Button::new(
+                RichText::new("DLY")
+                    .font(FontId::monospace(9.0))
+                    .color(if dly_on {
+                        Color32::BLACK
+                    } else {
+                        Color32::from_rgb(185, 195, 210)
+                    })
+                    .strong(),
+            )
+            .fill(if dly_on {
+                Color32::from_rgb(56, 214, 196)
+            } else {
+                Color32::from_rgb(34, 38, 46)
+            })
+            .min_size(Vec2::new(44.0, 18.0));
+            let dly_resp = ui
+                .add(dly_btn)
+                .on_hover_text("Stereo Delay (Wet/Dry, Delay Time) • Right-click to toggle bypass");
+            if dly_resp.clicked() {
+                actions.push(TimelineAction::OpenDelay(t_idx));
+            } else if dly_resp.secondary_clicked() {
+                actions.push(TimelineAction::ToggleDelay(t_idx));
+            }
+        });
     });
 }
 
@@ -2094,16 +2175,8 @@ fn draw_track_canvas(
                     let rel = tl - clip.timeline_start;
                     let src_idx = (clip.source_offset + rel) as usize;
                     let mut s = clip.source.sample_mono_view(src_idx) * clip.gain_linear;
-                    // Apply micro-crossfade visual envelope
-                    if clip.fade_in_samples > 0 && rel < clip.fade_in_samples {
-                        s *= rel as f32 / clip.fade_in_samples as f32;
-                    }
-                    if clip.fade_out_samples > 0 && clip.length > rel {
-                        let d = clip.length - rel;
-                        if d < clip.fade_out_samples {
-                            s *= d as f32 / clip.fade_out_samples as f32;
-                        }
-                    }
+                    // Apply clip fade-in / fade-out envelope (curved or linear)
+                    s *= clip.fade_gain_at_rel(rel);
                     let auto_g = track.automation.gain_at(tl) * track_vol;
                     let amp = (s * auto_g * vzoom).clamp(-1.0, 1.0);
                     let x = state.sample_to_x(tl, rect.left());
@@ -2147,7 +2220,9 @@ fn draw_track_canvas(
                     );
 
                     let tl_mid = (c_tl0 + c_tl1) / 2;
-                    let auto_g = track.automation.gain_at(tl_mid) * track_vol * clip.gain_linear * vzoom;
+                    let fade_g = clip.fade_gain_at_rel(tl_mid.saturating_sub(clip.timeline_start));
+                    let auto_g =
+                        track.automation.gain_at(tl_mid) * track_vol * clip.gain_linear * fade_g * vzoom;
 
                     let hi = (pk.max * auto_g).clamp(-1.0, 1.0);
                     let lo = (pk.min * auto_g).clamp(-1.0, 1.0);
@@ -2208,11 +2283,378 @@ fn draw_track_canvas(
     }
 
     // -------------------------------------------------------------------------
+    // Logic-Style Per-Clip Fade In / Fade Out Corner Handles & Bendable Curves
+    // -------------------------------------------------------------------------
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let press_origin = ui.input(|i| i.pointer.press_origin());
+
+    let wave_top = wave_area.top();
+    let wave_bot = wave_area.bottom();
+    let wave_h = (wave_bot - wave_top).max(12.0);
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FadeHit {
+        InHandle(u64),
+        OutHandle(u64),
+        InCurve(u64),
+        OutCurve(u64),
+    }
+
+    struct ClipFadeGeom {
+        clip_id: u64,
+        x0: f32,
+        x1: f32,
+        fade_in_x: f32,
+        fade_out_x: f32,
+        fade_in_samples: u64,
+        fade_out_samples: u64,
+        fade_in_curve: f32,
+        fade_out_curve: f32,
+        in_handle: Pos2,
+        out_handle: Pos2,
+    }
+
+    let fade_geoms: Vec<ClipFadeGeom> = project.tracks[t_idx]
+        .clips
+        .iter()
+        .filter_map(|clip| {
+            let x0 = state.sample_to_x(clip.timeline_start, rect.left());
+            let x1 = state.sample_to_x(clip.timeline_end(), rect.left());
+            if x1 < rect.left() - 12.0 || x0 > rect.right() + 12.0 || (x1 - x0) < 16.0 {
+                return None;
+            }
+            let fade_in_x = state
+                .sample_to_x(clip.timeline_start + clip.fade_in_samples, rect.left())
+                .clamp(x0, x1);
+            let fade_out_x = state
+                .sample_to_x(clip.timeline_end().saturating_sub(clip.fade_out_samples), rect.left())
+                .clamp(x0, x1);
+            let in_handle = Pos2::new(
+                if clip.fade_in_samples > 0 {
+                    fade_in_x.max(x0 + 5.0)
+                } else {
+                    x0 + 5.0
+                },
+                wave_top + 5.0,
+            );
+            let out_handle = Pos2::new(
+                if clip.fade_out_samples > 0 {
+                    fade_out_x.min(x1 - 5.0)
+                } else {
+                    x1 - 5.0
+                },
+                wave_top + 5.0,
+            );
+            Some(ClipFadeGeom {
+                clip_id: clip.id,
+                x0,
+                x1,
+                fade_in_x,
+                fade_out_x,
+                fade_in_samples: clip.fade_in_samples,
+                fade_out_samples: clip.fade_out_samples,
+                fade_in_curve: clip.fade_in_curve,
+                fade_out_curve: clip.fade_out_curve,
+                in_handle,
+                out_handle,
+            })
+        })
+        .collect();
+
+    const FADE_HANDLE_HIT_RADIUS: f32 = 10.5;
+    const FADE_CURVE_HIT_DIST: f32 = 9.0;
+
+    let find_fade_hit = |query: Pos2| -> Option<FadeHit> {
+        // 1) Top-left / top-right corner handles take priority over fade lines
+        let mut best_handle: Option<(FadeHit, f32)> = None;
+        for g in &fade_geoms {
+            if g.in_handle.x >= rect.left() - 8.0 && g.in_handle.x <= rect.right() + 8.0 {
+                let d = query.distance(g.in_handle);
+                if d <= FADE_HANDLE_HIT_RADIUS
+                    && best_handle.map(|(_, bd)| d < bd).unwrap_or(true)
+                {
+                    best_handle = Some((FadeHit::InHandle(g.clip_id), d));
+                }
+            }
+            if g.out_handle.x >= rect.left() - 8.0 && g.out_handle.x <= rect.right() + 8.0 {
+                let d = query.distance(g.out_handle);
+                if d <= FADE_HANDLE_HIT_RADIUS
+                    && best_handle.map(|(_, bd)| d < bd).unwrap_or(true)
+                {
+                    best_handle = Some((FadeHit::OutHandle(g.clip_id), d));
+                }
+            }
+        }
+        if let Some((hit, _)) = best_handle {
+            return Some(hit);
+        }
+
+        // 2) Fade curve lines (drag up/down to bend Linear <-> Concave <-> Convex)
+        let mut best_curve: Option<(FadeHit, f32)> = None;
+        for g in &fade_geoms {
+            let in_w = g.fade_in_x - g.x0;
+            if g.fade_in_samples > 0
+                && in_w >= 8.0
+                && query.x >= g.x0 + 2.0
+                && query.x <= g.fade_in_x - 2.0
+            {
+                let u = ((query.x - g.x0) / in_w).clamp(0.0, 1.0);
+                let cy = wave_bot - eval_fade_curve(u, g.fade_in_curve) * wave_h;
+                let dy = (query.y - cy).abs();
+                if dy <= FADE_CURVE_HIT_DIST
+                    && best_curve.map(|(_, bd)| dy < bd).unwrap_or(true)
+                {
+                    best_curve = Some((FadeHit::InCurve(g.clip_id), dy));
+                }
+            }
+
+            let out_w = g.x1 - g.fade_out_x;
+            if g.fade_out_samples > 0
+                && out_w >= 8.0
+                && query.x >= g.fade_out_x + 2.0
+                && query.x <= g.x1 - 2.0
+            {
+                let u = ((g.x1 - query.x) / out_w).clamp(0.0, 1.0);
+                let cy = wave_bot - eval_fade_curve(u, g.fade_out_curve) * wave_h;
+                let dy = (query.y - cy).abs();
+                if dy <= FADE_CURVE_HIT_DIST
+                    && best_curve.map(|(_, bd)| dy < bd).unwrap_or(true)
+                {
+                    best_curve = Some((FadeHit::OutCurve(g.clip_id), dy));
+                }
+            }
+        }
+        best_curve.map(|(hit, _)| hit)
+    };
+
+    let hovered_fade = pointer_pos.and_then(&find_fade_hit);
+
+    // Draw Logic-style shaded fade wedges, curved lines, and clearly visible top corner handles
+    let sr_f = project.sample_rate.max(1) as f32;
+    for g in &fade_geoms {
+        let drag_in_len = matches!(
+            state.drag_mode,
+            DragMode::FadeInLength { track, clip_id } if track == t_idx && clip_id == g.clip_id
+        );
+        let drag_out_len = matches!(
+            state.drag_mode,
+            DragMode::FadeOutLength { track, clip_id } if track == t_idx && clip_id == g.clip_id
+        );
+        let drag_in_curve = matches!(
+            state.drag_mode,
+            DragMode::FadeInCurve { track, clip_id, .. } if track == t_idx && clip_id == g.clip_id
+        );
+        let drag_out_curve = matches!(
+            state.drag_mode,
+            DragMode::FadeOutCurve { track, clip_id, .. } if track == t_idx && clip_id == g.clip_id
+        );
+
+        let hov_in_h = hovered_fade == Some(FadeHit::InHandle(g.clip_id)) || drag_in_len;
+        let hov_out_h = hovered_fade == Some(FadeHit::OutHandle(g.clip_id)) || drag_out_len;
+        let hov_in_c = hovered_fade == Some(FadeHit::InCurve(g.clip_id)) || drag_in_curve;
+        let hov_out_c = hovered_fade == Some(FadeHit::OutCurve(g.clip_id)) || drag_out_curve;
+
+        // --- Fade In shaded region & bendable curve ---
+        let in_w = g.fade_in_x - g.x0;
+        if g.fade_in_samples > 0 && in_w >= 2.0 {
+            const STEPS: usize = 24;
+            let mut curve_pts = Vec::with_capacity(STEPS + 1);
+            for i in 0..=STEPS {
+                let u = i as f32 / STEPS as f32;
+                let x = g.x0 + u * in_w;
+                let y = wave_bot - eval_fade_curve(u, g.fade_in_curve) * wave_h;
+                curve_pts.push(Pos2::new(x, y));
+            }
+            // Shaded attenuated wedge above the fade curve
+            let shade_col = if hov_in_c || hov_in_h {
+                Color32::from_rgba_unmultiplied(245, 195, 70, 42)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 20, 30, 120)
+            };
+            for seg in curve_pts.windows(2) {
+                let a = seg[0];
+                let b = seg[1];
+                p.add(Shape::convex_polygon(
+                    vec![
+                        Pos2::new(a.x, wave_top),
+                        Pos2::new(b.x, wave_top),
+                        b,
+                        a,
+                    ],
+                    shade_col,
+                    Stroke::NONE,
+                ));
+            }
+            let line_col = if hov_in_c || hov_in_h {
+                Color32::from_rgb(255, 224, 96)
+            } else {
+                Color32::from_rgb(235, 190, 78)
+            };
+            p.add(Shape::line(
+                curve_pts.clone(),
+                Stroke::new(if hov_in_c { 2.4_f32 } else { 1.7_f32 }, line_col),
+            ));
+            if hov_in_c {
+                let mid = curve_pts[STEPS / 2];
+                p.circle_filled(mid, 4.5, Color32::from_rgb(255, 232, 110));
+                p.circle_stroke(mid, 4.5, Stroke::new(1.0_f32, Color32::BLACK));
+                let pct = (g.fade_in_curve * 100.0).round() as i32;
+                let lbl = if pct.abs() <= 2 {
+                    "Curve: Linear".to_string()
+                } else if pct > 0 {
+                    format!("Curve: +{}% (Convex)", pct)
+                } else {
+                    format!("Curve: {}% (Concave)", pct)
+                };
+                p.text(
+                    Pos2::new(mid.x + 10.0, (mid.y - 10.0).max(wave_top + 8.0)),
+                    egui::Align2::LEFT_CENTER,
+                    lbl,
+                    FontId::monospace(9.5),
+                    Color32::from_rgb(255, 235, 130),
+                );
+            }
+        }
+
+        // --- Fade Out shaded region & bendable curve ---
+        let out_w = g.x1 - g.fade_out_x;
+        if g.fade_out_samples > 0 && out_w >= 2.0 {
+            const STEPS: usize = 24;
+            let mut curve_pts = Vec::with_capacity(STEPS + 1);
+            for i in 0..=STEPS {
+                let frac = i as f32 / STEPS as f32;
+                let u = 1.0 - frac; // 1.0 at fade_out_x -> 0.0 at clip end x1
+                let x = g.fade_out_x + frac * out_w;
+                let y = wave_bot - eval_fade_curve(u, g.fade_out_curve) * wave_h;
+                curve_pts.push(Pos2::new(x, y));
+            }
+            let shade_col = if hov_out_c || hov_out_h {
+                Color32::from_rgba_unmultiplied(245, 195, 70, 42)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 20, 30, 120)
+            };
+            for seg in curve_pts.windows(2) {
+                let a = seg[0];
+                let b = seg[1];
+                p.add(Shape::convex_polygon(
+                    vec![
+                        Pos2::new(a.x, wave_top),
+                        Pos2::new(b.x, wave_top),
+                        b,
+                        a,
+                    ],
+                    shade_col,
+                    Stroke::NONE,
+                ));
+            }
+            let line_col = if hov_out_c || hov_out_h {
+                Color32::from_rgb(255, 224, 96)
+            } else {
+                Color32::from_rgb(235, 190, 78)
+            };
+            p.add(Shape::line(
+                curve_pts.clone(),
+                Stroke::new(if hov_out_c { 2.4_f32 } else { 1.7_f32 }, line_col),
+            ));
+            if hov_out_c {
+                let mid = curve_pts[STEPS / 2];
+                p.circle_filled(mid, 4.5, Color32::from_rgb(255, 232, 110));
+                p.circle_stroke(mid, 4.5, Stroke::new(1.0_f32, Color32::BLACK));
+                let pct = (g.fade_out_curve * 100.0).round() as i32;
+                let lbl = if pct.abs() <= 2 {
+                    "Curve: Linear".to_string()
+                } else if pct > 0 {
+                    format!("Curve: +{}% (Convex)", pct)
+                } else {
+                    format!("Curve: {}% (Concave)", pct)
+                };
+                p.text(
+                    Pos2::new(mid.x - 10.0, (mid.y - 10.0).max(wave_top + 8.0)),
+                    egui::Align2::RIGHT_CENTER,
+                    lbl,
+                    FontId::monospace(9.5),
+                    Color32::from_rgb(255, 235, 130),
+                );
+            }
+        }
+
+        // --- Clearly Visible Top-Left Fade In Corner Handle ---
+        if g.in_handle.x >= rect.left() - 6.0 && g.in_handle.x <= rect.right() + 6.0 {
+            let sz = if hov_in_h { 5.5 } else { 4.2 };
+            let c = g.in_handle;
+            if hov_in_h {
+                p.circle_filled(c, 9.5, Color32::from_rgba_unmultiplied(255, 215, 70, 55));
+            }
+            // Crisp corner wedge pip (pointing right = drag right for Fade In)
+            let fill = if hov_in_h {
+                Color32::from_rgb(255, 235, 110)
+            } else if g.fade_in_samples > 0 {
+                Color32::from_rgb(245, 195, 65)
+            } else {
+                Color32::from_rgb(215, 224, 238)
+            };
+            p.add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - sz, c.y - sz),
+                    Pos2::new(c.x + sz, c.y - sz),
+                    Pos2::new(c.x - sz, c.y + sz),
+                ],
+                fill,
+                Stroke::new(1.0_f32, Color32::from_rgb(14, 18, 26)),
+            ));
+            if hov_in_h {
+                let dur = g.fade_in_samples as f32 / sr_f;
+                p.text(
+                    Pos2::new(c.x + 9.0, c.y + 1.0),
+                    egui::Align2::LEFT_CENTER,
+                    format!("Fade In: {:.2}s", dur),
+                    FontId::monospace(9.5),
+                    Color32::from_rgb(255, 235, 130),
+                );
+            }
+        }
+
+        // --- Clearly Visible Top-Right Fade Out Corner Handle ---
+        if g.out_handle.x >= rect.left() - 6.0 && g.out_handle.x <= rect.right() + 6.0 {
+            let sz = if hov_out_h { 5.5 } else { 4.2 };
+            let c = g.out_handle;
+            if hov_out_h {
+                p.circle_filled(c, 9.5, Color32::from_rgba_unmultiplied(255, 215, 70, 55));
+            }
+            // Mirrored corner wedge pip (pointing left = drag left for Fade Out)
+            let fill = if hov_out_h {
+                Color32::from_rgb(255, 235, 110)
+            } else if g.fade_out_samples > 0 {
+                Color32::from_rgb(245, 195, 65)
+            } else {
+                Color32::from_rgb(215, 224, 238)
+            };
+            p.add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - sz, c.y - sz),
+                    Pos2::new(c.x + sz, c.y - sz),
+                    Pos2::new(c.x + sz, c.y + sz),
+                ],
+                fill,
+                Stroke::new(1.0_f32, Color32::from_rgb(14, 18, 26)),
+            ));
+            if hov_out_h {
+                let dur = g.fade_out_samples as f32 / sr_f;
+                p.text(
+                    Pos2::new(c.x - 9.0, c.y + 1.0),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("Fade Out: {:.2}s", dur),
+                    FontId::monospace(9.5),
+                    Color32::from_rgb(255, 235, 130),
+                );
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Pro Tools-Style Volume Automation Line + Breakpoint Dots (ABSOLUTE HIT PRIORITY!)
     // -------------------------------------------------------------------------
     const AUTO_POINT_HIT_RADIUS: f32 = 13.0;
-    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
-    let press_origin = ui.input(|i| i.pointer.press_origin());
 
     // Precompute screen centers of all automation points on this track for exact nearest-point hit-testing
     let auto_centers: Vec<(usize, Pos2, f32)> = if state.show_automation {
@@ -2415,9 +2857,18 @@ fn draw_track_canvas(
 
     let mods = ui.input(|i| i.modifiers);
 
-    // Visual cursor feedback (automation point takes top priority over clip drag!)
+    // Visual cursor feedback (automation point > fade handle/curve > clip drag!)
     if hovered_auto_point.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    } else if let Some(fh) = hovered_fade {
+        match fh {
+            FadeHit::InHandle(_) | FadeHit::OutHandle(_) => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            FadeHit::InCurve(_) | FadeHit::OutCurve(_) => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+        }
     } else if let Some(pos) = pointer_pos {
         let over_clip_hdr = clip_header_rects.iter().any(|(_, hdr, _, _, _)| hdr.contains(pos));
         let over_clip_shift =
@@ -2427,12 +2878,15 @@ fn draw_track_canvas(
         }
     }
 
-    // Check press_origin FIRST so fast drags/clicks never slip off the automation dot!
+    // Check press_origin FIRST so fast drags/clicks never slip off an automation dot or fade handle!
     let press_auto_point = press_origin
         .or_else(|| resp.interact_pointer_pos())
         .and_then(&find_nearest_auto_point);
+    let press_fade_hit = press_origin
+        .or_else(|| resp.interact_pointer_pos())
+        .and_then(&find_fade_hit);
 
-    // Double-click on an automation point DELETES it; double-click (or Cmd+Click) on line ADDS a point!
+    // Double-click: delete auto dot, reset fade handle/curve, or add automation point!
     if resp.double_clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             if !project.is_track_selected(t_idx) {
@@ -2440,20 +2894,69 @@ fn draw_track_canvas(
             } else {
                 project.focused_track = t_idx;
             }
-            if state.show_automation {
+            if state.show_automation && press_auto_point.is_some() {
                 if let Some(pidx) = press_auto_point {
                     project.push_undo();
                     project.tracks[t_idx].automation.remove_point_index(pidx);
                     state.selected_auto_points = None;
                     actions.push(TimelineAction::GraphChanged);
-                } else {
-                    let s = state.x_to_sample(pos.x, rect.left());
-                    let db = y_to_db(pos.y, rect);
-                    project.push_undo();
-                    project.tracks[t_idx].automation.set_point(s, db);
-                    state.selected_auto_points = None;
-                    actions.push(TimelineAction::GraphChanged);
                 }
+            } else if let Some(fh) = press_fade_hit {
+                match fh {
+                    FadeHit::InHandle(cid) => {
+                        if let Some(c) = project.tracks[t_idx].clips.iter().find(|c| c.id == cid) {
+                            if c.fade_in_samples > 0 || c.fade_in_curve.abs() > 1e-4 {
+                                project.push_undo();
+                                if let Some(cm) =
+                                    project.tracks[t_idx].clips.iter_mut().find(|c| c.id == cid)
+                                {
+                                    cm.fade_in_samples = 0;
+                                    cm.fade_in_curve = 0.0;
+                                }
+                                actions.push(TimelineAction::GraphChanged);
+                            }
+                        }
+                    }
+                    FadeHit::OutHandle(cid) => {
+                        if let Some(c) = project.tracks[t_idx].clips.iter().find(|c| c.id == cid) {
+                            if c.fade_out_samples > 0 || c.fade_out_curve.abs() > 1e-4 {
+                                project.push_undo();
+                                if let Some(cm) =
+                                    project.tracks[t_idx].clips.iter_mut().find(|c| c.id == cid)
+                                {
+                                    cm.fade_out_samples = 0;
+                                    cm.fade_out_curve = 0.0;
+                                }
+                                actions.push(TimelineAction::GraphChanged);
+                            }
+                        }
+                    }
+                    FadeHit::InCurve(cid) => {
+                        project.push_undo();
+                        if let Some(cm) =
+                            project.tracks[t_idx].clips.iter_mut().find(|c| c.id == cid)
+                        {
+                            cm.fade_in_curve = 0.0;
+                        }
+                        actions.push(TimelineAction::GraphChanged);
+                    }
+                    FadeHit::OutCurve(cid) => {
+                        project.push_undo();
+                        if let Some(cm) =
+                            project.tracks[t_idx].clips.iter_mut().find(|c| c.id == cid)
+                        {
+                            cm.fade_out_curve = 0.0;
+                        }
+                        actions.push(TimelineAction::GraphChanged);
+                    }
+                }
+            } else if state.show_automation {
+                let s = state.x_to_sample(pos.x, rect.left());
+                let db = y_to_db(pos.y, rect);
+                project.push_undo();
+                project.tracks[t_idx].automation.set_point(s, db);
+                state.selected_auto_points = None;
+                actions.push(TimelineAction::GraphChanged);
             }
         }
     } else if resp.clicked() && (mods.command || mods.ctrl) && state.show_automation {
@@ -2508,6 +3011,9 @@ fn draw_track_canvas(
                     }
                 }
                 // Plain click on automation point keeps Playhead & Selection untouched!
+            } else if press_fade_hit.is_some() {
+                // Clicking a clip fade handle or curve focuses track without moving Playhead/Selection!
+                project.focused_track = t_idx;
             } else if let Some((clip_id, _, _, cs, ce)) = clip_header_rects
                 .iter()
                 .find(|(_, hdr, _, _, _)| hdr.contains(pos))
@@ -2621,6 +3127,51 @@ fn draw_track_canvas(
                         point_idx: pidx,
                     };
                 }
+            } else if let Some(fh) = press_fade_hit {
+                project.focused_track = t_idx;
+                state.selected_auto_points = None;
+                match fh {
+                    FadeHit::InHandle(cid) => {
+                        state.drag_mode = DragMode::FadeInLength {
+                            track: t_idx,
+                            clip_id: cid,
+                        };
+                    }
+                    FadeHit::OutHandle(cid) => {
+                        state.drag_mode = DragMode::FadeOutLength {
+                            track: t_idx,
+                            clip_id: cid,
+                        };
+                    }
+                    FadeHit::InCurve(cid) => {
+                        let start_curve = project.tracks[t_idx]
+                            .clips
+                            .iter()
+                            .find(|c| c.id == cid)
+                            .map(|c| c.fade_in_curve)
+                            .unwrap_or(0.0);
+                        state.drag_mode = DragMode::FadeInCurve {
+                            track: t_idx,
+                            clip_id: cid,
+                            start_y: pos.y,
+                            start_curve,
+                        };
+                    }
+                    FadeHit::OutCurve(cid) => {
+                        let start_curve = project.tracks[t_idx]
+                            .clips
+                            .iter()
+                            .find(|c| c.id == cid)
+                            .map(|c| c.fade_out_curve)
+                            .unwrap_or(0.0);
+                        state.drag_mode = DragMode::FadeOutCurve {
+                            track: t_idx,
+                            clip_id: cid,
+                            start_y: pos.y,
+                            start_curve,
+                        };
+                    }
+                }
             } else if mods.command && mods.shift {
                 // Cmd+Shift+Drag shifts the entire track horizontally!
                 state.selected_auto_points = None;
@@ -2708,6 +3259,80 @@ fn draw_track_canvas(
     if resp.dragged() {
         if let Some(pos) = resp.interact_pointer_pos() {
             match state.drag_mode {
+                DragMode::FadeInLength { track, clip_id } if track == t_idx => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    if !state.undo_pushed_for_drag {
+                        project.push_undo();
+                        state.undo_pushed_for_drag = true;
+                    }
+                    let cur_s = state.x_to_sample(pos.x, rect.left());
+                    if let Some(c) = project.tracks[t_idx].clips.iter_mut().find(|c| c.id == clip_id) {
+                        let max_in = c.length.saturating_sub(c.fade_out_samples);
+                        let new_in = cur_s.saturating_sub(c.timeline_start).min(max_in);
+                        // Snap to exact 0 if dragged within 3px of clip start
+                        let snap_zero = (3.0 * state.samples_per_px) as u64;
+                        c.fade_in_samples = if new_in <= snap_zero { 0 } else { new_in };
+                    }
+                    actions.push(TimelineAction::GraphChanged);
+                }
+                DragMode::FadeOutLength { track, clip_id } if track == t_idx => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    if !state.undo_pushed_for_drag {
+                        project.push_undo();
+                        state.undo_pushed_for_drag = true;
+                    }
+                    let cur_s = state.x_to_sample(pos.x, rect.left());
+                    if let Some(c) = project.tracks[t_idx].clips.iter_mut().find(|c| c.id == clip_id) {
+                        let max_out = c.length.saturating_sub(c.fade_in_samples);
+                        let end_s = c.timeline_end();
+                        let new_out = end_s.saturating_sub(cur_s).min(max_out);
+                        let snap_zero = (3.0 * state.samples_per_px) as u64;
+                        c.fade_out_samples = if new_out <= snap_zero { 0 } else { new_out };
+                    }
+                    actions.push(TimelineAction::GraphChanged);
+                }
+                DragMode::FadeInCurve {
+                    track,
+                    clip_id,
+                    start_y,
+                    start_curve,
+                } if track == t_idx => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                    if !state.undo_pushed_for_drag {
+                        project.push_undo();
+                        state.undo_pushed_for_drag = true;
+                    }
+                    let delta = (start_y - pos.y) / (wave_h * 0.55).max(30.0);
+                    let mut new_c = (start_curve + delta).clamp(-1.0, 1.0);
+                    if new_c.abs() < 0.04 {
+                        new_c = 0.0; // gentle detent at straight linear
+                    }
+                    if let Some(c) = project.tracks[t_idx].clips.iter_mut().find(|c| c.id == clip_id) {
+                        c.fade_in_curve = new_c;
+                    }
+                    actions.push(TimelineAction::GraphChanged);
+                }
+                DragMode::FadeOutCurve {
+                    track,
+                    clip_id,
+                    start_y,
+                    start_curve,
+                } if track == t_idx => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                    if !state.undo_pushed_for_drag {
+                        project.push_undo();
+                        state.undo_pushed_for_drag = true;
+                    }
+                    let delta = (start_y - pos.y) / (wave_h * 0.55).max(30.0);
+                    let mut new_c = (start_curve + delta).clamp(-1.0, 1.0);
+                    if new_c.abs() < 0.04 {
+                        new_c = 0.0; // gentle detent at straight linear
+                    }
+                    if let Some(c) = project.tracks[t_idx].clips.iter_mut().find(|c| c.id == clip_id) {
+                        c.fade_out_curve = new_c;
+                    }
+                    actions.push(TimelineAction::GraphChanged);
+                }
                 DragMode::SelectRange {
                     anchor_sample,
                     anchor_track,

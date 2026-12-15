@@ -9,7 +9,7 @@
 
 ### Main Workspace Layout
 
-1. **Menu Bar (Top):** Access `File` (projects, imports, mixdown, Clip List Backup), `Edit` (Undo/Redo, clipboard, selection edits, fades, normalize), `Track` (add/remove tracks, EQ, Comp, arm/mute/sync), `Control` (transport & markers), `Audio / Session` (hardware drivers, sample rate, micro-crossfade), `View`, and `Help`.
+1. **Menu Bar (Top):** Access `File` (projects, imports, mixdown, Clip List Backup), `Edit` (Undo/Redo, clipboard, selection edits, fades, normalize), `Track` (add/remove tracks, EQ, Comp, arm/mute/sync), `Control` (transport & markers), `Audio / Session` (hardware drivers, sample rate, micro-crossfade), `View` (Clip List, Automation, Follow Playhead, **UI Scale / Low Vision 100%–150%**), `Help`, and a quick **`Aa`** UI Scale selector in the top-right corner.
 2. **Control Deck (Upper Panel):**
    - **Time Clocks Cluster:** Real absolute timeline timecodes with top-aligned superscript hundredths (`HH:MM:SS cc`):
      - **Yellow `START`:** Selection Start marker (`S`).
@@ -18,9 +18,9 @@
      - **Large White `PLAYHEAD`:** Current Playhead position + live transport/arm status badge (`READY`, `PLAY`, `PAUSE`, `REC ARMED`, `M-REC ARMED`, `PRE-ROLL`, `RECORDING`).
    - **Transport & Edit Controls:** Play/Roll Rec, Pause, Stop, Rewind/FF 5×, `ARM REC (R)`, `ARM MARKER (T)`, `OVERWRITE` / `INSERT` record modes, Live Markers (`+Marker`, `◀M`, `M▶`), Quick Edits (`Ripple Del`, `Erase`, `Crop`, `-1dB`, `+1dB`, `Fade In`, `Fade Out`, `Norm`), `SNAP`, `SYNC ALL`, **`▶| FOLLOW (\`)`** (Follow Playhead), Zoom controls, and `+ Track` / `- Track`.
 3. **Timeline & Track Headers (Center):**
-   - **Dynamic 1 to 6 Tracks** (starts with 2 tracks by default; add up to 6).
+   - **Dynamic 1 to 16 Tracks + Stereo Out** (starts with 2 tracks by default; add up to 16).
    - **Time Ruler & Marker Lane** at the top, with draggable `S` (Start), `E` (End), and Playhead handles.
-   - **Track Headers (Left):** Multi-track selection checkbox (`✓`), track name (double-click to rename), `EQ` & `CMP` buttons, `R` (Arm), `M` (Mute), `S` (Solo), `SYNC`, Mono/Stereo (`MO`/`ST`) selector, Input Channel / **PC Loopback** selector, and track volume fader (`-∞` to `+12 dB`).
+   - **Track Headers (Left):** Multi-track selection checkbox (`✓`), track name (double-click to rename), `EQ` / `CMP` / `SLM` row, `R` (Arm), `M` (Mute), `S` (Solo), `SYNC`, Mono/Stereo (`MO`/`ST`) selector, Input Channel / **PC Loopback** selector, track volume fader (`-∞` to `+12 dB`), and **`RVB` (Reverb) / `DLY` (Delay)** buttons below the volume bar.
    - **Fixed `STEREO OUT` Master Strip (Bottom-Left):** Master volume, Master 3-Band `EQ`, Master 1:2.4 `CMP`, and Broadcast Brickwall Peak Limiter (`LIM`) with live Gain Reduction readout.
    - **Project Minimap (Bottom):** Full-project waveform overview of all tracks, markers, selection highlight, and draggable viewport window.
 4. **Unified PPM Broadcast Meter & Clip List (Right Side):**
@@ -84,7 +84,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 
 ## 4. Recording (Multi-Track, Overwrite/Insert & Punch-In from Marker)
 
-1. Choose **Mono (`MO`)** or **Stereo (`ST`)** and select either a hardware input channel or **`PC Loopback (Stereo)`** on one or more tracks (up to 6 tracks simultaneously).
+1. Choose **Mono (`MO`)** or **Stereo (`ST`)** and select either a hardware input channel or **`PC Loopback (Stereo)`** on one or more tracks (up to 16 tracks simultaneously).
 2. Click **`R`** on the track header (or press `Option+R` on macOS / `Alt+R` on Windows) to arm the track. The right-side PPM meter switches to `IN` and displays live input level.
 3. Choose the **Record Mode** in the top Control Deck:
    - **`OVERWRITE`:** Replaces existing audio under the recording.
@@ -132,14 +132,23 @@ Each track carries a non-destructive Pro Tools-style volume automation curve (`-
 - **Selection Gain (`+` / `-` or `Cmd/Ctrl + ↑ / ↓`):** Nudges the selected range up or down by `1 dB` using clean 4-point automation ramps.
 - **Fade In (`I`) / Fade Out (`O`):** Applies smooth broadcast volume fade-in or fade-out ramps across the current selection.
 
+### Logic-Style Per-Clip Corner Fades & Bendable Curves
+- **Visible Top Corner Handles:** Every clip displays visible corner handles at its top-left (Fade In) and top-right (Fade Out) right below the clip header bar. Drag horizontally to shape non-destructive clip fades with real-time waveform taper; double-click a corner handle to clear the fade.
+- **Bend Fade Curves (`Linear ↔ Concave ↔ Convex`):** Click and drag **up or down** directly on any fade line to bend it from a straight line into a convex (upward arc) or concave (downward arc) curve. Double-click the fade line to reset back to linear.
+
+### Accessibility: Low-Vision UI Scaling (`100%`–`150%`)
+- Open **`View → UI Scale / Low Vision`** (or click **`Aa 100%`** in the top-right menu bar) to scale all text, clocks, buttons, meters, and controls cleanly to **`115%`**, **`125%` (Recommended for Low Vision)**, **`140%`**, or **`150%`**. Your chosen scale is saved automatically.
+
 ---
 
 ## 7. Track Channel Strip & Stereo Out Master Bus
 
-### Per-Track DSP (`EQ`, `CMP` & `SLM` on every Track Header)
+### Per-Track DSP (`EQ`, `CMP`, `SLM`, `RVB` & `DLY` on every Track Header)
 - **3-Band Broadcast EQ (`EQ`):** Low Shelf (`100 Hz`), Mid Peak (`1.5 kHz`), High Shelf (`8 kHz`), `±15 dB` per band with bypass toggle.
 - **One-Knob Compressor (`CMP`):** Smooth radio voice leveling (`1:2.4` ratio, `10 ms` attack, `200 ms` release) with live Gain Reduction meter.
 - **Soft Limiter / Field Rescue (`SLM`):** Engineered specifically for raw journalist field recordings with extreme dynamic swings and sudden mic/wind spikes. Click **`SLM`** to immediately engage broadcast dynamics taming (`Light`, `Field Voice`, `Heavy Rescue` presets + Ceiling control), right-click **`SLM`** to toggle bypass, or click **`Bake SLM into Track Audio`** inside the SLM window to flatten the waveform on the timeline before hitting **`Q`** to Peak Normalize!
+- **Stereo Reverb (`RVB`, below Volume fader):** Broadcast stereo reverb with **`Short` / `Long`** type selector, **Wet/Dry** rotary knob, and **Reverb Time** (`0.2–6.0 s`). Right-click `RVB` to quick-bypass.
+- **Stereo Delay (`DLY`, below Volume fader):** Smooth stereo echo with **Wet/Dry** rotary knob and **Delay Time** (`20–1500 ms`). Right-click `DLY` to quick-bypass.
 
 ### Fixed `STEREO OUT` Master Bus (Bottom-Left)
 Applies identically to **real-time playback** AND **all offline Clip List / Mixdown exports**:
@@ -207,6 +216,7 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Insert Silence (`0.2 / 0.5 / 1 / 5 / 10s`) | `⌘1` .. `⌘5` | `Ctrl+1` .. `Ctrl+5` |
 | Selection Gain `+1 dB` / `-1 dB` | `+`/`-` (or `⌘↑`/`⌘↓`) | `+`/`-` (or `Ctrl+↑`/`Ctrl+↓`) |
 | Fade In / Fade Out on Selection | `I` / `O` | `I` / `O` |
+| Clip Corner Fade In/Out & Curve Bend | Drag top corners / Drag fade line `↑`/`↓` | Drag top corners / Drag fade line `↑`/`↓` |
 | Peak Normalize Dialog | `Q` | `Q` |
 | Horizontal Zoom Coarse / Fine | `↑`/`↓` / `⇧↑`/`⇧↓` | `↑`/`↓` / `Shift+↑`/`↓` |
 | Focus Track `1–6` / Sync All or `1–6` | `⌥1`..`6` / `⇧0`..`6` | `Alt+1`..`6` / `Shift+0`..`6` |

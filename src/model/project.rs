@@ -1,6 +1,6 @@
 use crate::dsp::{
-    MasterBusDsp, MasterBusSettings, TrackChannelDsp, TrackCompSettings, TrackEqSettings,
-    TrackSoftLimiterDsp, TrackSoftLimiterSettings,
+    MasterBusDsp, MasterBusSettings, TrackChannelDsp, TrackCompSettings, TrackDelaySettings,
+    TrackEqSettings, TrackReverbSettings, TrackSoftLimiterDsp, TrackSoftLimiterSettings,
 };
 use crate::media;
 use crate::model::{
@@ -542,6 +542,8 @@ impl Project {
             gain_linear: 1.0,
             fade_in_samples: 0,
             fade_out_samples: 0,
+            fade_in_curve: 0.0,
+            fade_out_curve: 0.0,
         });
         self.tracks[track_idx].sort_clips();
     }
@@ -874,6 +876,8 @@ impl Project {
                     nc.timeline_start = clip_s - start;
                     nc.source_offset += offset_delta;
                     nc.length = clip_e - clip_s;
+                    nc.fade_in_samples = nc.fade_in_samples.min(nc.length);
+                    nc.fade_out_samples = nc.fade_out_samples.min(nc.length.saturating_sub(nc.fade_in_samples));
                     kept.push(nc);
                 }
             }
@@ -1039,6 +1043,8 @@ impl Project {
             gain_linear: 1.0,
             fade_in_samples: xfade,
             fade_out_samples: xfade,
+            fade_in_curve: 0.0,
+            fade_out_curve: 0.0,
         });
         self.tracks[t].sort_clips();
         true
@@ -1172,9 +1178,11 @@ impl Project {
             .collect();
 
         let is_stereo = valid_indices.iter().any(|&ti| {
-            self.tracks[ti].clips.iter().any(|c| {
-                c.timeline_end() > start && c.timeline_start < end && c.source.is_stereo()
-            })
+            (apply_automation
+                && (self.tracks[ti].reverb.is_active() || self.tracks[ti].delay.is_active()))
+                || self.tracks[ti].clips.iter().any(|c| {
+                    c.timeline_end() > start && c.timeline_start < end && c.source.is_stereo()
+                })
         });
 
         let mut left = vec![0.0_f32; len];
@@ -1193,7 +1201,11 @@ impl Project {
             };
             let mut dsp = TrackChannelDsp::new(self.sample_rate);
             let has_dsp = apply_automation
-                && (track.eq.is_active() || track.comp.is_active() || track.slm.is_active());
+                && (track.eq.is_active()
+                    || track.comp.is_active()
+                    || track.slm.is_active()
+                    || track.delay.is_active()
+                    || track.reverb.is_active());
 
             for (i, pos) in (start..end).enumerate() {
                 let mut l = 0.0_f32;
@@ -1213,8 +1225,15 @@ impl Project {
                     l *= g;
                     r *= g;
                     if has_dsp {
-                        let (pl, pr) =
-                            dsp.process_sample_with_slm(l, r, track.eq, track.comp, track.slm);
+                        let (pl, pr) = dsp.process_sample_full(
+                            l,
+                            r,
+                            track.eq,
+                            track.comp,
+                            track.slm,
+                            track.delay,
+                            track.reverb,
+                        );
                         l = pl;
                         r = pr;
                     }
@@ -1288,7 +1307,15 @@ impl Project {
                 let g = track.automation.gain_at(pos) * track_vol;
                 l *= g;
                 r *= g;
-                let (pl, pr) = dsp.process_sample_with_slm(l, r, track.eq, track.comp, track.slm);
+                let (pl, pr) = dsp.process_sample_full(
+                    l,
+                    r,
+                    track.eq,
+                    track.comp,
+                    track.slm,
+                    track.delay,
+                    track.reverb,
+                );
                 l = pl;
                 r = pr;
             }
@@ -1332,7 +1359,11 @@ impl Project {
             }
             let track_vol = db_to_linear(track.volume_db);
             let mut dsp = TrackChannelDsp::new(self.sample_rate);
-            let has_dsp = track.eq.is_active() || track.comp.is_active() || track.slm.is_active();
+            let has_dsp = track.eq.is_active()
+                || track.comp.is_active()
+                || track.slm.is_active()
+                || track.delay.is_active()
+                || track.reverb.is_active();
 
             if !has_dsp {
                 for c in &track.clips {
@@ -1363,8 +1394,15 @@ impl Project {
                         }
                     }
                     let g = track.automation.gain_at(pos) * track_vol;
-                    let (pl, pr) =
-                        dsp.process_sample_with_slm(tl * g, tr * g, track.eq, track.comp, track.slm);
+                    let (pl, pr) = dsp.process_sample_full(
+                        tl * g,
+                        tr * g,
+                        track.eq,
+                        track.comp,
+                        track.slm,
+                        track.delay,
+                        track.reverb,
+                    );
                     let idx = pos as usize;
                     left[idx] += pl;
                     right[idx] += pr;
@@ -1418,9 +1456,10 @@ impl Project {
             .collect();
 
         let is_stereo = valid_indices.iter().any(|&ti| {
-            tracks[ti].clips.iter().any(|c| {
-                c.timeline_end() > start && c.timeline_start < end && c.source.is_stereo()
-            })
+            (apply_automation && (tracks[ti].reverb.is_active() || tracks[ti].delay.is_active()))
+                || tracks[ti].clips.iter().any(|c| {
+                    c.timeline_end() > start && c.timeline_start < end && c.source.is_stereo()
+                })
         });
 
         let mut left = vec![0.0_f32; len];
@@ -1442,7 +1481,11 @@ impl Project {
             };
             let mut dsp = TrackChannelDsp::new(sample_rate);
             let has_dsp = apply_automation
-                && (track.eq.is_active() || track.comp.is_active() || track.slm.is_active());
+                && (track.eq.is_active()
+                    || track.comp.is_active()
+                    || track.slm.is_active()
+                    || track.delay.is_active()
+                    || track.reverb.is_active());
             let base_done = t_step as u64 * len as u64;
 
             for (i, pos) in (start..end).enumerate() {
@@ -1470,8 +1513,15 @@ impl Project {
                     l *= g;
                     r *= g;
                     if has_dsp {
-                        let (pl, pr) =
-                            dsp.process_sample_with_slm(l, r, track.eq, track.comp, track.slm);
+                        let (pl, pr) = dsp.process_sample_full(
+                            l,
+                            r,
+                            track.eq,
+                            track.comp,
+                            track.slm,
+                            track.delay,
+                            track.reverb,
+                        );
                         l = pl;
                         r = pr;
                     }
@@ -1736,7 +1786,7 @@ impl Project {
 
         // For Insert mode with markers/synced non-recorded tracks, shift once by max take length
         let mut shifted_other_synced = false;
-        let recorded_mask: u8 = valid.iter().fold(0_u8, |acc, (t, _, _)| acc | (1 << *t));
+        let recorded_mask: u32 = valid.iter().fold(0_u32, |acc, (t, _, _)| acc | (1_u32 << *t));
 
         for &(track_idx, start_sample, ref buffer) in valid {
             let len = buffer.len();
@@ -1775,6 +1825,8 @@ impl Project {
                 gain_linear: 1.0,
                 fade_in_samples: xfade,
                 fade_out_samples: xfade,
+                fade_in_curve: 0.0,
+                fade_out_curve: 0.0,
             });
             self.tracks[track_idx].sort_clips();
         }
@@ -2179,6 +2231,7 @@ impl Project {
             left_clip.length = left_len;
             left_clip.fade_in_samples = orig.fade_in_samples.min(left_len);
             left_clip.fade_out_samples = 0;
+            left_clip.fade_out_curve = 0.0;
             self.tracks[track_idx].clips.push(left_clip);
         }
 
@@ -2203,6 +2256,16 @@ impl Project {
             } else {
                 0
             },
+            fade_in_curve: if mid_start == orig_start {
+                orig.fade_in_curve
+            } else {
+                0.0
+            },
+            fade_out_curve: if mid_end == orig_end {
+                orig.fade_out_curve
+            } else {
+                0.0
+            },
         };
         self.tracks[track_idx].clips.push(mid_clip);
 
@@ -2219,6 +2282,8 @@ impl Project {
                 gain_linear: orig.gain_linear,
                 fade_in_samples: 0,
                 fade_out_samples: orig.fade_out_samples.min(right_len),
+                fade_in_curve: 0.0,
+                fade_out_curve: orig.fade_out_curve,
             };
             self.tracks[track_idx].clips.push(right_clip);
         }
@@ -2308,6 +2373,8 @@ impl Project {
                     gain_linear: c.gain_linear,
                     fade_in_samples: c.fade_in_samples,
                     fade_out_samples: c.fade_out_samples,
+                    fade_in_curve: c.fade_in_curve,
+                    fade_out_curve: c.fade_out_curve,
                 });
             }
             s_tracks.push(SerTrack {
@@ -2325,6 +2392,8 @@ impl Project {
                 eq: t.eq,
                 comp: t.comp,
                 slm: t.slm,
+                reverb: t.reverb,
+                delay: t.delay,
             });
         }
 
@@ -2460,6 +2529,8 @@ impl Project {
             tr.eq = st.eq;
             tr.comp = st.comp;
             tr.slm = st.slm;
+            tr.reverb = st.reverb;
+            tr.delay = st.delay;
             for sc in st.clips {
                 max_id = max_id.max(sc.id + 1).max(sc.buffer_id + 1);
                 let src = load_buf(sc.buffer_id, &sc.audio_file)?;
@@ -2473,6 +2544,8 @@ impl Project {
                     gain_linear: sc.gain_linear,
                     fade_in_samples: sc.fade_in_samples,
                     fade_out_samples: sc.fade_out_samples,
+                    fade_in_curve: sc.fade_in_curve.clamp(-1.0, 1.0),
+                    fade_out_curve: sc.fade_out_curve.clamp(-1.0, 1.0),
                 });
             }
             tr.sort_clips();
@@ -2538,6 +2611,10 @@ struct SerTrack {
     comp: TrackCompSettings,
     #[serde(default)]
     slm: TrackSoftLimiterSettings,
+    #[serde(default)]
+    reverb: TrackReverbSettings,
+    #[serde(default)]
+    delay: TrackDelaySettings,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2552,6 +2629,10 @@ struct SerClip {
     gain_linear: f32,
     fade_in_samples: u64,
     fade_out_samples: u64,
+    #[serde(default)]
+    fade_in_curve: f32,
+    #[serde(default)]
+    fade_out_curve: f32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2761,23 +2842,106 @@ mod tests {
     }
 
     #[test]
-    fn test_dynamic_tracks_default_2_max_6() {
+    fn test_dynamic_tracks_default_2_max_16() {
         let mut proj = Project::new(48000);
         assert_eq!(proj.track_count(), 2);
 
-        // Add up to 6 tracks (4 guests + jingles + music)
-        assert!(proj.add_track()); // 3
-        assert!(proj.add_track()); // 4
-        assert!(proj.add_track()); // 5
-        assert!(proj.add_track()); // 6
-        assert!(!proj.add_track()); // capped at 6
-        assert_eq!(proj.track_count(), 6);
+        // Add up to 16 tracks + Stereo Out
+        for _ in 2..16 {
+            assert!(proj.add_track());
+        }
+        assert!(!proj.add_track()); // capped at 16
+        assert_eq!(proj.track_count(), 16);
 
         // Remove & Undo
-        assert!(proj.remove_track(5));
-        assert_eq!(proj.track_count(), 5);
+        assert!(proj.remove_track(15));
+        assert_eq!(proj.track_count(), 15);
         assert!(proj.undo());
-        assert_eq!(proj.track_count(), 6);
+        assert_eq!(proj.track_count(), 16);
+    }
+
+    #[test]
+    fn test_track_reverb_short_long_and_delay_dsp() {
+        use crate::dsp::{ReverbType, TrackDelaySettings, TrackReverbSettings};
+
+        let sr = 48000;
+        let mut dsp = TrackChannelDsp::new(sr);
+        let eq = TrackEqSettings::default();
+        let comp = TrackCompSettings::default();
+        let slm = TrackSoftLimiterSettings::default();
+
+        // 1) Delay at 100ms (4800 samples), 50% wet -> impulse at sample 0 produces clear echo at ~4800
+        let dly = TrackDelaySettings {
+            enabled: true,
+            mix: 0.5,
+            time_ms: 100.0,
+        };
+        let rvb_off = TrackReverbSettings::default();
+        let mut echo_peak = 0.0_f32;
+        for i in 0..8000 {
+            let inp = if i == 0 { 1.0 } else { 0.0 };
+            let (ol, or) = dsp.process_sample_full(inp, inp, eq, comp, slm, dly, rvb_off);
+            if i > 4000 {
+                echo_peak = echo_peak.max(ol.abs()).max(or.abs());
+            }
+        }
+        assert!(echo_peak > 0.2, "Expected clear delayed echo, got {}", echo_peak);
+
+        // 2) Reverb Short vs Long produces smooth stereo tail with Long decaying longer than Short
+        dsp.reset();
+        let rvb_short = TrackReverbSettings {
+            enabled: true,
+            reverb_type: ReverbType::Short,
+            mix: 1.0,
+            reverb_time_secs: 0.6,
+        };
+        let mut tail_short = 0.0_f32;
+        for i in 0..24000 {
+            let inp = if i < 64 { 0.5 } else { 0.0 };
+            let (ol, or) = dsp.process_sample_full(
+                inp,
+                inp,
+                eq,
+                comp,
+                slm,
+                TrackDelaySettings::default(),
+                rvb_short,
+            );
+            if i > 18000 {
+                tail_short += ol.abs() + or.abs();
+            }
+        }
+
+        dsp.reset();
+        let rvb_long = TrackReverbSettings {
+            enabled: true,
+            reverb_type: ReverbType::Long,
+            mix: 1.0,
+            reverb_time_secs: 3.5,
+        };
+        let mut tail_long = 0.0_f32;
+        for i in 0..24000 {
+            let inp = if i < 64 { 0.5 } else { 0.0 };
+            let (ol, or) = dsp.process_sample_full(
+                inp,
+                inp,
+                eq,
+                comp,
+                slm,
+                TrackDelaySettings::default(),
+                rvb_long,
+            );
+            if i > 18000 {
+                tail_long += ol.abs() + or.abs();
+            }
+        }
+        assert!(tail_short > 0.01, "Short reverb should produce audible tail");
+        assert!(
+            tail_long > tail_short * 2.0,
+            "Long reverb (3.5s) tail ({}) should be clearly stronger than Short (0.6s) ({})",
+            tail_long,
+            tail_short
+        );
     }
 
     #[test]
@@ -3195,5 +3359,38 @@ mod tests {
         assert_eq!(proj.tracks[0].end_sample(), 92000);
         assert_eq!(proj.tracks[1].end_sample(), 92000);
         assert_eq!(proj.playhead, 92000);
+    }
+
+    #[test]
+    fn test_clip_fade_curve_math_and_audio_envelope() {
+        use crate::model::eval_fade_curve;
+
+        // Endpoints are always exact 0.0 and 1.0 for every curve shape
+        for &c in &[-1.0_f32, -0.5, 0.0, 0.5, 1.0] {
+            assert!((eval_fade_curve(0.0, c) - 0.0).abs() < 1e-6);
+            assert!((eval_fade_curve(1.0, c) - 1.0).abs() < 1e-6);
+        }
+        // Linear midpoint == 0.5; Convex (+curve) > 0.5 (bows UP); Concave (-curve) < 0.5 (bows DOWN)
+        assert!((eval_fade_curve(0.5, 0.0) - 0.5).abs() < 1e-5);
+        assert!(eval_fade_curve(0.5, 0.6) > 0.70);
+        assert!(eval_fade_curve(0.5, -0.6) < 0.25);
+
+        // Verify TrackClip::sample_lr_at_timeline applies curved fade-in & fade-out accurately
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        let dc = Arc::new(AudioBuffer::new(1, "DC".into(), sr, vec![1.0; 1000], None));
+        proj.insert_buffer_on_track(0, 0, dc, "DC".into());
+        let clip = &mut proj.tracks[0].clips[0];
+        clip.fade_in_samples = 400;
+        clip.fade_in_curve = 0.7;   // convex upward bow
+        clip.fade_out_samples = 400;
+        clip.fade_out_curve = -0.7; // concave downward scoop
+
+        let (mid_in, _) = clip.sample_lr_at_timeline(200).unwrap();
+        let (mid_flat, _) = clip.sample_lr_at_timeline(500).unwrap();
+        let (mid_out, _) = clip.sample_lr_at_timeline(800).unwrap();
+        assert!(mid_in > 0.72, "Convex fade-in midpoint should be > 0.72, got {}", mid_in);
+        assert!((mid_flat - 1.0).abs() < 1e-6);
+        assert!(mid_out < 0.22, "Concave fade-out midpoint should be < 0.22, got {}", mid_out);
     }
 }

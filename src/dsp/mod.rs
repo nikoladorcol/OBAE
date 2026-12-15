@@ -283,6 +283,393 @@ impl TrackSoftLimiterDsp {
 }
 
 // -----------------------------------------------------------------------------
+// Per-Track Broadcast Stereo Reverb (`RVB`) & Delay (`DLY`)
+// -----------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReverbType {
+    Short,
+    Long,
+}
+
+impl Default for ReverbType {
+    fn default() -> Self {
+        ReverbType::Short
+    }
+}
+
+impl ReverbType {
+    pub fn label(self) -> &'static str {
+        match self {
+            ReverbType::Short => "Short",
+            ReverbType::Long => "Long",
+        }
+    }
+}
+
+/// Per-track Broadcast Stereo Reverb (`RVB`) settings:
+/// Short / Long type, Wet/Dry mix (`0.0..=1.0`), and Reverb Time (`0.2..=6.0 s`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackReverbSettings {
+    pub enabled: bool,
+    #[serde(default)]
+    pub reverb_type: ReverbType,
+    /// Wet/Dry mix (`0.0` = 100% Dry, `1.0` = 100% Wet).
+    pub mix: f32,
+    /// RT60 decay time in seconds (`0.2..=6.0 s`).
+    pub reverb_time_secs: f32,
+}
+
+impl Default for TrackReverbSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            reverb_type: ReverbType::Short,
+            mix: 0.25,
+            reverb_time_secs: 1.0,
+        }
+    }
+}
+
+impl TrackReverbSettings {
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.mix > 0.001
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CombFilter {
+    buf: Vec<f32>,
+    idx: usize,
+    filterstore: f64,
+}
+
+impl CombFilter {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len.max(16)],
+            idx: 0,
+            filterstore: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+        self.filterstore = 0.0;
+    }
+
+    #[inline]
+    fn process(&mut self, input: f64, feedback: f64, damp: f64) -> f64 {
+        let out = self.buf[self.idx] as f64;
+        self.filterstore = out * (1.0 - damp) + self.filterstore * damp;
+        if self.filterstore.abs() < 1e-24 {
+            self.filterstore = 0.0;
+        }
+        let next = input + self.filterstore * feedback;
+        self.buf[self.idx] = next as f32;
+        self.idx += 1;
+        if self.idx >= self.buf.len() {
+            self.idx = 0;
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AllpassFilter {
+    buf: Vec<f32>,
+    idx: usize,
+}
+
+impl AllpassFilter {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len.max(8)],
+            idx: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+    }
+
+    #[inline]
+    fn process(&mut self, input: f64) -> f64 {
+        let bufout = self.buf[self.idx] as f64;
+        let out = -input + bufout;
+        let next = input + bufout * 0.5;
+        self.buf[self.idx] = if next.abs() < 1e-24 { 0.0 } else { next as f32 };
+        self.idx += 1;
+        if self.idx >= self.buf.len() {
+            self.idx = 0;
+        }
+        out
+    }
+}
+
+/// Real-time stereo Schroeder-Moorer / Freeverb-style reverb with calibrated RT60 Reverb Time
+/// and dedicated Short (Room/Studio) and Long (Hall/Plate) comb banks.
+#[derive(Clone, Debug)]
+pub struct TrackReverbDsp {
+    sample_rate: u32,
+    predelay_l: Vec<f32>,
+    predelay_r: Vec<f32>,
+    predelay_idx: usize,
+    short_l: [CombFilter; 8],
+    short_r: [CombFilter; 8],
+    long_l: [CombFilter; 8],
+    long_r: [CombFilter; 8],
+    ap_l: [AllpassFilter; 4],
+    ap_r: [AllpassFilter; 4],
+}
+
+impl TrackReverbDsp {
+    const SHORT_TUNINGS: [usize; 8] = [557, 619, 691, 743, 809, 863, 919, 977];
+    const LONG_TUNINGS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+    const ALLPASS_TUNINGS: [usize; 4] = [225, 341, 441, 556];
+    const STEREO_SPREAD: usize = 23;
+
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8000);
+        let scale = sr as f64 / 44100.0;
+        let sc = |n: usize| -> usize { ((n as f64 * scale).round() as usize).max(16) };
+        let pd_len = ((sr as f64 * 0.030).ceil() as usize).max(32);
+
+        Self {
+            sample_rate: sr,
+            predelay_l: vec![0.0; pd_len],
+            predelay_r: vec![0.0; pd_len],
+            predelay_idx: 0,
+            short_l: std::array::from_fn(|i| CombFilter::new(sc(Self::SHORT_TUNINGS[i]))),
+            short_r: std::array::from_fn(|i| {
+                CombFilter::new(sc(Self::SHORT_TUNINGS[i] + Self::STEREO_SPREAD))
+            }),
+            long_l: std::array::from_fn(|i| CombFilter::new(sc(Self::LONG_TUNINGS[i]))),
+            long_r: std::array::from_fn(|i| {
+                CombFilter::new(sc(Self::LONG_TUNINGS[i] + Self::STEREO_SPREAD))
+            }),
+            ap_l: std::array::from_fn(|i| AllpassFilter::new(sc(Self::ALLPASS_TUNINGS[i]))),
+            ap_r: std::array::from_fn(|i| {
+                AllpassFilter::new(sc(Self::ALLPASS_TUNINGS[i] + 17))
+            }),
+        }
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let sr = sample_rate.max(8000);
+        if self.sample_rate != sr {
+            *self = Self::new(sr);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.predelay_l.fill(0.0);
+        self.predelay_r.fill(0.0);
+        self.predelay_idx = 0;
+        for c in &mut self.short_l {
+            c.reset();
+        }
+        for c in &mut self.short_r {
+            c.reset();
+        }
+        for c in &mut self.long_l {
+            c.reset();
+        }
+        for c in &mut self.long_r {
+            c.reset();
+        }
+        for a in &mut self.ap_l {
+            a.reset();
+        }
+        for a in &mut self.ap_r {
+            a.reset();
+        }
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, l: f64, r: f64, cfg: TrackReverbSettings) -> (f64, f64) {
+        let sr_f = self.sample_rate.max(8000) as f64;
+        let pd_ms = match cfg.reverb_type {
+            ReverbType::Short => 7.0,
+            ReverbType::Long => 20.0,
+        };
+        let pd_samples = ((pd_ms / 1000.0) * sr_f).round() as usize;
+        let pd_len = self.predelay_l.len();
+        let read_idx = (self.predelay_idx + pd_len - pd_samples.min(pd_len - 1)) % pd_len;
+        let in_l = self.predelay_l[read_idx] as f64;
+        let in_r = self.predelay_r[read_idx] as f64;
+        self.predelay_l[self.predelay_idx] = l as f32;
+        self.predelay_r[self.predelay_idx] = r as f32;
+        self.predelay_idx += 1;
+        if self.predelay_idx >= pd_len {
+            self.predelay_idx = 0;
+        }
+
+        let mono_in = (in_l + in_r) * 0.5 * 0.12;
+        let rt60 = (cfg.reverb_time_secs as f64).clamp(0.15, 8.0);
+        let damp = match cfg.reverb_type {
+            ReverbType::Short => 0.26,
+            ReverbType::Long => 0.36,
+        };
+
+        let (combs_l, combs_r) = match cfg.reverb_type {
+            ReverbType::Short => (&mut self.short_l, &mut self.short_r),
+            ReverbType::Long => (&mut self.long_l, &mut self.long_r),
+        };
+
+        let mut acc_l = 0.0_f64;
+        let mut acc_r = 0.0_f64;
+        for i in 0..8 {
+            let dl = combs_l[i].buf.len() as f64 / sr_f;
+            let dr = combs_r[i].buf.len() as f64 / sr_f;
+            let fb_l = 10.0_f64.powf(-3.0 * dl / rt60).clamp(0.0, 0.965);
+            let fb_r = 10.0_f64.powf(-3.0 * dr / rt60).clamp(0.0, 0.965);
+            acc_l += combs_l[i].process(mono_in + in_l * 0.03, fb_l, damp);
+            acc_r += combs_r[i].process(mono_in + in_r * 0.03, fb_r, damp);
+        }
+
+        for i in 0..4 {
+            acc_l = self.ap_l[i].process(acc_l);
+            acc_r = self.ap_r[i].process(acc_r);
+        }
+
+        let wet_l = (acc_l * 0.78 + acc_r * 0.22).clamp(-4.0, 4.0);
+        let wet_r = (acc_r * 0.78 + acc_l * 0.22).clamp(-4.0, 4.0);
+
+        let wet = (cfg.mix as f64).clamp(0.0, 1.0);
+        let dry = 1.0 - wet;
+        (l * dry + wet_l * wet, r * dry + wet_r * wet)
+    }
+}
+
+/// Per-track Broadcast Stereo Delay (`DLY`) settings:
+/// Wet/Dry mix (`0.0..=1.0`) and Delay Time (`20.0..=1500.0 ms`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackDelaySettings {
+    pub enabled: bool,
+    /// Wet/Dry mix (`0.0` = 100% Dry, `1.0` = 100% Wet).
+    pub mix: f32,
+    /// Delay time in milliseconds (`20.0..=1500.0 ms`).
+    pub time_ms: f32,
+}
+
+impl Default for TrackDelaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mix: 0.25,
+            time_ms: 280.0,
+        }
+    }
+}
+
+impl TrackDelaySettings {
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.mix > 0.001
+    }
+}
+
+/// Smooth interpolated stereo broadcast delay with warm damped echo feedback.
+#[derive(Clone, Debug)]
+pub struct TrackDelayDsp {
+    sample_rate: u32,
+    buf_l: Vec<f32>,
+    buf_r: Vec<f32>,
+    write_idx: usize,
+    smoothed_delay_samples: f64,
+    lp_l: f64,
+    lp_r: f64,
+}
+
+impl TrackDelayDsp {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8000);
+        let max_len = ((sr as f64 * 1.65).ceil() as usize).max(256);
+        Self {
+            sample_rate: sr,
+            buf_l: vec![0.0; max_len],
+            buf_r: vec![0.0; max_len],
+            write_idx: 0,
+            smoothed_delay_samples: (0.280 * sr as f64).min((max_len - 4) as f64),
+            lp_l: 0.0,
+            lp_r: 0.0,
+        }
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let sr = sample_rate.max(8000);
+        if self.sample_rate != sr {
+            *self = Self::new(sr);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.buf_l.fill(0.0);
+        self.buf_r.fill(0.0);
+        self.write_idx = 0;
+        self.lp_l = 0.0;
+        self.lp_r = 0.0;
+    }
+
+    #[inline]
+    fn read_interp(buf: &[f32], write_idx: usize, delay_samples: f64) -> f64 {
+        let len = buf.len();
+        let d = delay_samples.clamp(1.0, (len - 2) as f64);
+        let d_floor = d.floor();
+        let frac = d - d_floor;
+        let i0 = (write_idx + len - (d_floor as usize % len)) % len;
+        let i1 = (i0 + len - 1) % len;
+        let s0 = buf[i0] as f64;
+        let s1 = buf[i1] as f64;
+        s0 + (s1 - s0) * frac
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, l: f64, r: f64, cfg: TrackDelaySettings) -> (f64, f64) {
+        let sr_f = self.sample_rate.max(8000) as f64;
+        let max_d = (self.buf_l.len().saturating_sub(4)) as f64;
+        let target_d = ((cfg.time_ms.clamp(20.0, 1500.0) as f64 / 1000.0) * sr_f).min(max_d);
+        let slew = 0.0025;
+        self.smoothed_delay_samples += (target_d - self.smoothed_delay_samples) * slew;
+
+        let d_l = self.smoothed_delay_samples;
+        let d_r = (self.smoothed_delay_samples + 0.008 * sr_f).min(max_d);
+
+        let tap_l = Self::read_interp(&self.buf_l, self.write_idx, d_l);
+        let tap_r = Self::read_interp(&self.buf_r, self.write_idx, d_r);
+
+        let lp_a = 0.45;
+        self.lp_l = self.lp_l + (tap_l - self.lp_l) * lp_a;
+        self.lp_r = self.lp_r + (tap_r - self.lp_r) * lp_a;
+        if self.lp_l.abs() < 1e-24 {
+            self.lp_l = 0.0;
+        }
+        if self.lp_r.abs() < 1e-24 {
+            self.lp_r = 0.0;
+        }
+
+        const FB: f64 = 0.34;
+        let next_l = (l + (self.lp_l * 0.85 + self.lp_r * 0.15) * FB).clamp(-4.0, 4.0);
+        let next_r = (r + (self.lp_r * 0.85 + self.lp_l * 0.15) * FB).clamp(-4.0, 4.0);
+
+        self.buf_l[self.write_idx] = next_l as f32;
+        self.buf_r[self.write_idx] = next_r as f32;
+        self.write_idx += 1;
+        if self.write_idx >= self.buf_l.len() {
+            self.write_idx = 0;
+        }
+
+        let wet = (cfg.mix as f64).clamp(0.0, 1.0);
+        let dry = 1.0 - wet;
+        (l * dry + tap_l * wet, r * dry + tap_r * wet)
+    }
+}
+
+// -----------------------------------------------------------------------------
 // RBJ Audio EQ Cookbook Double-Precision Stereo Biquad
 // -----------------------------------------------------------------------------
 
@@ -434,6 +821,10 @@ pub struct TrackChannelDsp {
     // Broadcast Field-Recording Soft Limiter (SLM)
     slm: TrackSoftLimiterDsp,
     pub last_slm_gr_db: f32,
+
+    // Per-Track Delay (DLY) & Stereo Reverb (RVB)
+    delay: TrackDelayDsp,
+    reverb: TrackReverbDsp,
 }
 
 impl TrackChannelDsp {
@@ -456,6 +847,8 @@ impl TrackChannelDsp {
             last_gr_db: 0.0,
             slm: TrackSoftLimiterDsp::new(sample_rate),
             last_slm_gr_db: 0.0,
+            delay: TrackDelayDsp::new(sample_rate),
+            reverb: TrackReverbDsp::new(sample_rate),
         };
         s.set_sample_rate(sample_rate);
         s
@@ -473,6 +866,8 @@ impl TrackChannelDsp {
             (-1.0 / ((TrackCompSettings::RELEASE_MS as f64 / 1000.0) * sr_f)).exp();
         self.recalc_eq(self.cached_eq);
         self.slm.set_sample_rate(sr);
+        self.delay.set_sample_rate(sr);
+        self.reverb.set_sample_rate(sr);
     }
 
     pub fn reset(&mut self) {
@@ -486,6 +881,8 @@ impl TrackChannelDsp {
         self.last_gr_db = 0.0;
         self.slm.reset();
         self.last_slm_gr_db = 0.0;
+        self.delay.reset();
+        self.reverb.reset();
     }
 
     fn recalc_eq(&mut self, eq: TrackEqSettings) {
@@ -517,6 +914,31 @@ impl TrackChannelDsp {
         eq: TrackEqSettings,
         comp: TrackCompSettings,
         slm: TrackSoftLimiterSettings,
+    ) -> (f32, f32) {
+        self.process_sample_full(
+            l,
+            r,
+            eq,
+            comp,
+            slm,
+            TrackDelaySettings::default(),
+            TrackReverbSettings::default(),
+        )
+    }
+
+    /// Process one stereo sample through the complete per-track channel strip:
+    /// 3-Band EQ -> 1:2.4 Comp -> Soft Limiter (SLM) -> Delay (DLY) -> Stereo Reverb (RVB).
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_sample_full(
+        &mut self,
+        l: f32,
+        r: f32,
+        eq: TrackEqSettings,
+        comp: TrackCompSettings,
+        slm: TrackSoftLimiterSettings,
+        delay: TrackDelaySettings,
+        reverb: TrackReverbSettings,
     ) -> (f32, f32) {
         let mut ol = l as f64;
         let mut or = r as f64;
@@ -582,6 +1004,20 @@ impl TrackChannelDsp {
             self.last_slm_gr_db = self.slm.last_gr_db;
         } else {
             self.last_slm_gr_db = 0.0;
+        }
+
+        // 4) Broadcast Stereo Delay (DLY)
+        if delay.is_active() {
+            let (dl, dr) = self.delay.process_sample(ol, or, delay);
+            ol = dl;
+            or = dr;
+        }
+
+        // 5) Broadcast Stereo Reverb (RVB)
+        if reverb.is_active() {
+            let (rl, rr) = self.reverb.process_sample(ol, or, reverb);
+            ol = rl;
+            or = rr;
         }
 
         (ol as f32, or as f32)

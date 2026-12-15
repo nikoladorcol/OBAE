@@ -60,6 +60,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("⇧ + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
             ("⌘ + ⇧ + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
+            ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
             ("Drag Divider / ⌥ + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
         ],
     ),
@@ -135,6 +136,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Shift + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
             ("Ctrl + Shift + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
+            ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
             ("Drag Divider / Alt + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
         ],
     ),
@@ -400,18 +402,18 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_h2(ui, "Main Workspace Areas");
                                 guide_bullet(
                                     ui,
-                                    "Control Deck (Top):",
-                                    "Houses the authentic three-cursor Time Clocks (Yellow START, Green LENGTH, Red END, Large White PLAYHEAD), transport controls, ARM REC (R) / ARM MARKER (T), Overwrite/Insert record modes, live markers, quick edit tools, SNAP, SYNC ALL, Zoom, and + / - Track buttons.",
+                                    "Control Deck & Menu Bar (Top):",
+                                    "Houses the authentic three-cursor Time Clocks (Yellow START, Green LENGTH, Red END, Large White PLAYHEAD), transport controls, ARM REC (R) / ARM MARKER (T), Overwrite/Insert record modes, live markers, quick edit tools, SNAP, SYNC ALL, ▶| FOLLOW (`), Zoom, + / - Track buttons, and a quick Aa UI Scale (100%–150%) accessibility menu in the top-right bar.",
                                 );
                                 guide_bullet(
                                     ui,
-                                    "Timeline & Dynamic 1–6 Tracks (Center):",
-                                    "Starts with 2 tracks and expands up to 6 tracks. Includes the Time Ruler with draggable S/E/Playhead handles, Markers lane, crisp peak-accurate waveforms, Pro Tools-style volume automation, and a full-project bottom Minimap.",
+                                    "Timeline & Dynamic 1–16 Tracks + Stereo Out (Center):",
+                                    "Starts with 2 tracks and expands up to 16 tracks + Stereo Out. Includes the Time Ruler with draggable S/E/Playhead handles, Markers lane, crisp peak-accurate waveforms, Logic-style per-clip corner fades & bendable fade curves, Pro Tools-style volume automation, and a full-project bottom Minimap.",
                                 );
                                 guide_bullet(
                                     ui,
                                     "Track Headers & STEREO OUT Strip (Left):",
-                                    "Per-track multi-select checkbox (✓), inline track rename (double-click), EQ & CMP buttons, R/M/S/SYNC toggles, MO/ST & Input / PC Loopback selector, and volume fader. Fixed STEREO OUT master bus sits bottom-left with Master Volume, EQ, Comp, and Broadcast Limiter.",
+                                    "Per-track multi-select checkbox (✓), inline track rename (double-click), EQ / CMP / SLM row, R/M/S/SYNC toggles, MO/ST & Input / PC Loopback selector, volume fader, and RVB (Reverb) / DLY (Delay) buttons below the fader. Fixed STEREO OUT master bus sits bottom-left with Master Volume, EQ, Comp, and Broadcast Limiter.",
                                 );
                                 guide_bullet(
                                     ui,
@@ -525,7 +527,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                     ui,
                                     "1. Route & Arm Tracks:",
                                     &format!(
-                                        "Pick MO/ST and hardware channel or PC Loopback on 1 to 6 tracks, then click R (or press {}R). The PPM meter switches to IN.",
+                                        "Pick MO/ST and hardware channel or PC Loopback on 1 to 16 tracks, then click R (or press {}R). The PPM meter switches to IN.",
                                         opt
                                     ),
                                 );
@@ -632,7 +634,23 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "Fade In (I) / Fade Out (O):",
-                                    "Applies smooth broadcast volume fade ramps across the active selection.",
+                                    "Applies smooth broadcast volume automation fade ramps across the active selection.",
+                                );
+                                guide_h2(ui, "Logic-Style Per-Clip Corner Fades & Curves");
+                                guide_bullet(
+                                    ui,
+                                    "Corner Fade Handles (Top-Left & Top-Right):",
+                                    "Every clip displays visible corner handles right below its header bar. Drag the top-left corner right to create a Fade In, or drag the top-right corner left to create a Fade Out. Double-click a corner handle to clear the fade.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Bendable Fade Curve (Linear ↔ Concave ↔ Convex):",
+                                    "Click and drag UP or DOWN on any fade line to bend it into a smooth convex (fast-in) or concave (exponential) arc. Double-click the fade line to snap it back to a straight linear ramp.",
+                                );
+                                guide_h2(ui, "Accessibility / Low-Vision UI Scale (Aa 100%–150%)");
+                                guide_p(
+                                    ui,
+                                    "Use View → UI Scale / Low Vision (or the quick Aa button in the top-right menu bar) to scale the entire interface cleanly to 115%, 125% (Recommended for Low Vision), 140%, or 150%. Your preferred scale is saved automatically across restarts.",
                                 );
                             }
                             6 => {
@@ -652,6 +670,16 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                     ui,
                                     "Soft Limiter / Field Rescue (SLM):",
                                     "Engineered specifically for wild field recordings with sudden spikes and uneven speech dynamics. Click SLM to instantly tame stray peaks and lift quiet voice passages cleanly (Light / Field Voice / Heavy Rescue presets), or click 'Bake SLM to Track' to flatten the waveform on the timeline before hitting Q to Peak Normalize for broadcast.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Stereo Reverb (RVB — below Volume fader):",
+                                    "Broadcast stereo reverb with Short / Long type selector, Wet/Dry rotary knob, and Reverb Time (0.2–6.0 s). Right-click RVB to quick-bypass.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Stereo Delay (DLY — below Volume fader):",
+                                    "Smooth stereo echo with Wet/Dry rotary knob and Delay Time (20–1500 ms). Right-click DLY to quick-bypass.",
                                 );
                                 guide_h2(ui, "Fixed STEREO OUT Master Bus (Bottom-Left)");
                                 guide_p(

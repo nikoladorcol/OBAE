@@ -2,8 +2,8 @@ mod loopback;
 
 use crate::audio::loopback::{LoopbackStream, RecTxArray};
 use crate::dsp::{
-    MasterBusDsp, MasterBusSettings, TrackChannelDsp, TrackCompSettings, TrackEqSettings,
-    TrackSoftLimiterSettings,
+    MasterBusDsp, MasterBusSettings, TrackChannelDsp, TrackCompSettings, TrackDelaySettings,
+    TrackEqSettings, TrackReverbSettings, TrackSoftLimiterSettings,
 };
 use crate::model::project::Project;
 use crate::model::{
@@ -28,6 +28,8 @@ pub struct PlaybackTrack {
     pub eq: TrackEqSettings,
     pub comp: TrackCompSettings,
     pub slm: TrackSoftLimiterSettings,
+    pub delay: TrackDelaySettings,
+    pub reverb: TrackReverbSettings,
 }
 
 #[derive(Clone)]
@@ -56,6 +58,8 @@ impl PlaybackGraph {
                 eq: t.eq,
                 comp: t.comp,
                 slm: t.slm,
+                delay: t.delay,
+                reverb: t.reverb,
             })
             .collect();
         Self {
@@ -98,8 +102,8 @@ impl PlaybackGraph {
     pub fn sample_mix_with_dsp(
         &self,
         pos_f: f64,
-        muted_mask: u8,
-        dsp: &mut [TrackChannelDsp; MAX_TRACKS],
+        muted_mask: u32,
+        dsp: &mut [TrackChannelDsp],
     ) -> (f32, f32) {
         if self.master_mute || pos_f < 0.0 {
             return (0.0, 0.0);
@@ -112,15 +116,15 @@ impl PlaybackGraph {
         let mut out_r = 0.0_f32;
 
         for (idx, tr) in self.tracks.iter().enumerate() {
-            if (muted_mask & (1 << idx)) != 0 {
-                if idx < MAX_TRACKS {
+            if (muted_mask & (1_u32 << idx)) != 0 {
+                if idx < dsp.len() {
                     dsp[idx].last_gr_db = 0.0;
                     dsp[idx].last_slm_gr_db = 0.0;
                 }
                 continue;
             }
             if tr.mute || (self.any_solo && !tr.solo) {
-                if idx < MAX_TRACKS {
+                if idx < dsp.len() {
                     dsp[idx].last_gr_db = 0.0;
                     dsp[idx].last_slm_gr_db = 0.0;
                 }
@@ -134,14 +138,25 @@ impl PlaybackGraph {
                 tr_s += (r1 - tr_s) * frac;
             }
 
-            if idx < MAX_TRACKS
-                && (tr.eq.is_active() || tr.comp.is_active() || tr.slm.is_active())
+            if idx < dsp.len()
+                && (tr.eq.is_active()
+                    || tr.comp.is_active()
+                    || tr.slm.is_active()
+                    || tr.delay.is_active()
+                    || tr.reverb.is_active())
             {
-                let (pl, pr) =
-                    dsp[idx].process_sample_with_slm(tl, tr_s, tr.eq, tr.comp, tr.slm);
+                let (pl, pr) = dsp[idx].process_sample_full(
+                    tl,
+                    tr_s,
+                    tr.eq,
+                    tr.comp,
+                    tr.slm,
+                    tr.delay,
+                    tr.reverb,
+                );
                 tl = pl;
                 tr_s = pr;
-            } else if idx < MAX_TRACKS {
+            } else if idx < dsp.len() {
                 dsp[idx].last_gr_db = 0.0;
                 dsp[idx].last_slm_gr_db = 0.0;
             }
@@ -155,7 +170,7 @@ impl PlaybackGraph {
     }
 
     #[inline]
-    pub fn sample_mix_interp_raw(&self, pos_f: f64, muted_mask: u8) -> (f32, f32) {
+    pub fn sample_mix_interp_raw(&self, pos_f: f64, muted_mask: u32) -> (f32, f32) {
         if self.master_mute || pos_f < 0.0 {
             return (0.0, 0.0);
         }
@@ -217,8 +232,8 @@ pub enum TransportCommand {
     },
     StartRecord {
         from: u64,
-        /// Bitmask of all armed tracks (bit 0..3 -> Track 1..4).
-        armed_mask: u8,
+        /// Bitmask of all armed tracks (bit 0..15 -> Track 1..16).
+        armed_mask: u32,
         mode: RecordMode,
         punch_in_marker: Option<u64>,
     },
@@ -471,7 +486,7 @@ enum RtMode {
         pos_f: f64,
     },
     Recording {
-        armed_mask: u8,
+        armed_mask: u32,
         _mode: RecordMode,
         punch_in_marker: Option<u64>,
         punched_in: bool,
@@ -482,7 +497,7 @@ struct RtPlaybackState {
     mode: RtMode,
     paused: bool,
     pos_f: f64,
-    track_dsp: [TrackChannelDsp; MAX_TRACKS],
+    track_dsp: Vec<TrackChannelDsp>,
     master_dsp: MasterBusDsp,
 }
 
@@ -810,7 +825,7 @@ fn build_output_stream(
         mode: RtMode::Stopped,
         paused: false,
         pos_f: 0.0,
-        track_dsp: std::array::from_fn(|_| TrackChannelDsp::new(out_sr)),
+        track_dsp: (0..MAX_TRACKS).map(|_| TrackChannelDsp::new(out_sr)).collect(),
         master_dsp: MasterBusDsp::new(out_sr),
     };
 

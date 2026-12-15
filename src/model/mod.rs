@@ -1,12 +1,15 @@
 pub mod project;
 
-use crate::dsp::{TrackCompSettings, TrackEqSettings, TrackSoftLimiterSettings};
+use crate::dsp::{
+    TrackCompSettings, TrackDelaySettings, TrackEqSettings, TrackReverbSettings,
+    TrackSoftLimiterSettings,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const DEFAULT_TRACKS: usize = 2;
-pub const MAX_TRACKS: usize = 6;
+pub const MAX_TRACKS: usize = 16;
 pub const MIN_DB: f32 = -60.0;
 pub const MAX_DB: f32 = 12.0;
 
@@ -569,6 +572,21 @@ impl AutomationCurve {
     }
 }
 
+/// Evaluate a Logic-style clip fade curve over normalized progress `u` in `[0.0, 1.0]`.
+/// - `curve == 0.0`: straight linear ramp (`u`)
+/// - `curve > 0.0` (up to `+1.0`): convex / logarithmic arc (bows UPWARD above diagonal)
+/// - `curve < 0.0` (down to `-1.0`): concave / exponential arc (bows DOWNWARD below diagonal)
+#[inline]
+pub fn eval_fade_curve(u: f32, curve: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    let c = curve.clamp(-1.0, 1.0);
+    if c.abs() < 1e-4 {
+        return u;
+    }
+    let exp = 2.0_f32.powf(-c * 2.2);
+    u.powf(exp)
+}
+
 /// A non-destructive audio region placed on a track.
 #[derive(Clone, Debug)]
 pub struct TrackClip {
@@ -580,16 +598,38 @@ pub struct TrackClip {
     pub length: u64,
     /// Per-clip linear gain (used e.g. by Peak Normalize).
     pub gain_linear: f32,
-    /// Micro-crossfade fade-in length in samples at clip start.
+    /// Fade-in length in samples at clip start (micro-crossfade or user corner fade).
     pub fade_in_samples: u64,
-    /// Micro-crossfade fade-out length in samples at clip end.
+    /// Fade-out length in samples at clip end (micro-crossfade or user corner fade).
     pub fade_out_samples: u64,
+    /// Fade-in curve shape (`-1.0` concave .. `0.0` linear .. `+1.0` convex).
+    pub fade_in_curve: f32,
+    /// Fade-out curve shape (`-1.0` concave .. `0.0` linear .. `+1.0` convex).
+    pub fade_out_curve: f32,
 }
 
 impl TrackClip {
     #[inline]
     pub fn timeline_end(&self) -> u64 {
         self.timeline_start + self.length
+    }
+
+    /// Combined fade-in / fade-out linear envelope `[0.0, 1.0]` at sample offset `rel` within clip.
+    #[inline]
+    pub fn fade_gain_at_rel(&self, rel: u64) -> f32 {
+        let mut env = 1.0_f32;
+        if self.fade_in_samples > 0 && rel < self.fade_in_samples {
+            let u = rel as f32 / self.fade_in_samples as f32;
+            env *= eval_fade_curve(u, self.fade_in_curve);
+        }
+        if self.fade_out_samples > 0 && self.length > rel {
+            let dist_end = self.length - rel;
+            if dist_end < self.fade_out_samples {
+                let u = dist_end as f32 / self.fade_out_samples as f32;
+                env *= eval_fade_curve(u, self.fade_out_curve);
+            }
+        }
+        env
     }
 
     #[inline]
@@ -601,17 +641,7 @@ impl TrackClip {
         let src_idx = (self.source_offset + rel) as usize;
         let (mut l, mut r) = self.source.sample_lr(src_idx);
 
-        // Micro-crossfade envelopes
-        let mut env = self.gain_linear;
-        if self.fade_in_samples > 0 && rel < self.fade_in_samples {
-            env *= rel as f32 / self.fade_in_samples as f32;
-        }
-        if self.fade_out_samples > 0 && self.length > rel {
-            let dist_end = self.length - rel;
-            if dist_end < self.fade_out_samples {
-                env *= dist_end as f32 / self.fade_out_samples as f32;
-            }
-        }
+        let env = self.gain_linear * self.fade_gain_at_rel(rel);
         l *= env;
         r *= env;
         Some((l, r))
@@ -643,6 +673,10 @@ pub struct Track {
     pub comp: TrackCompSettings,
     /// Per-track Broadcast Field-Recording Soft Limiter (SLM).
     pub slm: TrackSoftLimiterSettings,
+    /// Per-track Broadcast Stereo Reverb (RVB).
+    pub reverb: TrackReverbSettings,
+    /// Per-track Broadcast Stereo Delay (DLY).
+    pub delay: TrackDelaySettings,
 }
 
 impl Track {
@@ -657,12 +691,14 @@ impl Track {
             solo: false,
             arm: false, // Unarmed by default so Input Meter stays silent until a track is armed
             sync: false,
-            input_channel: index, // T1->In1, T2->In2, T3->In3, T4->In4 (clamped to device channels)
+            input_channel: index, // T1->In1, T2->In2, ... (clamped to device channels)
             input_stereo: false,
             input_loopback: false,
             eq: TrackEqSettings::default(),
             comp: TrackCompSettings::default(),
             slm: TrackSoftLimiterSettings::default(),
+            reverb: TrackReverbSettings::default(),
+            delay: TrackDelaySettings::default(),
         }
     }
 

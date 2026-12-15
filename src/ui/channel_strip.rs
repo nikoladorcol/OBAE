@@ -1,4 +1,6 @@
-use crate::dsp::{MasterBusSettings, MasterLimiterSettings, TrackCompSettings, TrackEqSettings};
+use crate::dsp::{
+    MasterBusSettings, MasterLimiterSettings, ReverbType, TrackCompSettings, TrackEqSettings,
+};
 use crate::model::Track;
 use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Ui, Vec2};
 use std::f32::consts::PI;
@@ -810,6 +812,319 @@ pub fn draw_master_limiter_window(
                 draw_gr_meter(ui, lim_gr_db);
             });
         });
+
+    changed
+}
+
+/// Compact floating studio window for Per-Track Stereo Reverb (`RVB`):
+/// Controls: Short / Long type, Wet/Dry rotary knob, and Reverb Time (seconds).
+pub fn draw_reverb_window(
+    ctx: &egui::Context,
+    track: &mut Track,
+    track_idx: usize,
+    open: &mut bool,
+) -> bool {
+    let mut changed = false;
+
+    egui::Window::new(format!("T{} — Reverb (RVB)", track_idx + 1))
+        .id(egui::Id::new("obae_rvb_window"))
+        .open(open)
+        .resizable(false)
+        .default_width(252.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut track.reverb.enabled, RichText::new("Active").strong())
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Stereo Reverb")
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(185, 145, 255)),
+                    );
+                });
+            });
+
+            ui.add_space(6.0);
+
+            // Type selector: Short / Long
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Type:")
+                        .size(11.0)
+                        .color(Color32::from_rgb(185, 198, 215)),
+                );
+                for (rtype, lbl, default_t) in [
+                    (ReverbType::Short, "Short", 0.9_f32),
+                    (ReverbType::Long, "Long", 2.6_f32),
+                ] {
+                    let is_cur = track.reverb.reverb_type == rtype;
+                    let btn = egui::Button::new(
+                        RichText::new(lbl)
+                            .size(11.0)
+                            .color(if is_cur {
+                                Color32::BLACK
+                            } else {
+                                Color32::from_rgb(232, 238, 248)
+                            })
+                            .strong(),
+                    )
+                    .fill(if is_cur {
+                        Color32::from_rgb(172, 128, 255)
+                    } else {
+                        Color32::from_rgb(41, 48, 61)
+                    })
+                    .min_size(Vec2::new(68.0, 22.0));
+                    if ui.add(btn).clicked() {
+                        if track.reverb.reverb_type != rtype {
+                            track.reverb.reverb_type = rtype;
+                            track.reverb.reverb_time_secs = default_t;
+                        }
+                        track.reverb.enabled = true;
+                        changed = true;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+
+            // Wet/Dry Rotary Knob + Reverb Time slider
+            ui.horizontal(|ui| {
+                let mut mix = track.reverb.mix;
+                if draw_rotary_wet_dry_knob(
+                    ui,
+                    &mut mix,
+                    Color32::from_rgb(172, 128, 255),
+                    "WET / DRY",
+                ) {
+                    track.reverb.mix = mix;
+                    if mix > 0.005 {
+                        track.reverb.enabled = true;
+                    }
+                    changed = true;
+                }
+
+                ui.add_space(10.0);
+
+                ui.vertical(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(
+                        RichText::new("Reverb Time")
+                            .size(11.0)
+                            .color(Color32::from_rgb(190, 202, 220))
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut track.reverb.reverb_time_secs, 0.2..=6.0)
+                                .suffix(" s")
+                                .step_by(0.05)
+                                .max_decimals(2),
+                        )
+                        .changed()
+                    {
+                        track.reverb.enabled = true;
+                        changed = true;
+                    }
+                });
+            });
+        });
+
+    changed
+}
+
+/// Compact floating studio window for Per-Track Stereo Delay (`DLY`):
+/// Controls: Wet/Dry rotary knob and Delay Time (ms) only.
+pub fn draw_delay_window(
+    ctx: &egui::Context,
+    track: &mut Track,
+    track_idx: usize,
+    open: &mut bool,
+) -> bool {
+    let mut changed = false;
+
+    egui::Window::new(format!("T{} — Delay (DLY)", track_idx + 1))
+        .id(egui::Id::new("obae_dly_window"))
+        .open(open)
+        .resizable(false)
+        .default_width(252.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut track.delay.enabled, RichText::new("Active").strong())
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Stereo Delay")
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(72, 222, 205)),
+                    );
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // Wet/Dry Rotary Knob + Delay Time slider
+            ui.horizontal(|ui| {
+                let mut mix = track.delay.mix;
+                if draw_rotary_wet_dry_knob(
+                    ui,
+                    &mut mix,
+                    Color32::from_rgb(56, 214, 196),
+                    "WET / DRY",
+                ) {
+                    track.delay.mix = mix;
+                    if mix > 0.005 {
+                        track.delay.enabled = true;
+                    }
+                    changed = true;
+                }
+
+                ui.add_space(10.0);
+
+                ui.vertical(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(
+                        RichText::new("Delay Time")
+                            .size(11.0)
+                            .color(Color32::from_rgb(190, 202, 220))
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut track.delay.time_ms, 20.0..=1500.0)
+                                .suffix(" ms")
+                                .step_by(5.0)
+                                .max_decimals(0),
+                        )
+                        .changed()
+                    {
+                        track.delay.enabled = true;
+                        changed = true;
+                    }
+                });
+            });
+        });
+
+    changed
+}
+
+/// Custom rotary studio Wet/Dry mix knob (`0.0..=1.0`, drag up/down, double-click resets to 25%).
+fn draw_rotary_wet_dry_knob(
+    ui: &mut Ui,
+    mix: &mut f32,
+    accent: Color32,
+    caption: &str,
+) -> bool {
+    let mut changed = false;
+    let size = Vec2::new(82.0, 94.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+
+    if resp.double_clicked() {
+        *mix = 0.25;
+        changed = true;
+    } else if resp.dragged() {
+        let dy = -resp.drag_delta().y;
+        *mix = (*mix + dy * 0.006).clamp(0.0, 1.0);
+        changed = true;
+    }
+
+    let p = ui.painter();
+    let center = Pos2::new(rect.center().x, rect.top() + 34.0);
+    let radius = 24.0;
+
+    let start_angle = 0.75 * PI;
+    let total_sweep = 1.5 * PI;
+    let active_sweep = total_sweep * (*mix);
+
+    draw_arc(
+        p,
+        center,
+        radius + 5.0,
+        start_angle,
+        total_sweep,
+        Stroke::new(3.5_f32, Color32::from_rgb(36, 42, 52)),
+    );
+    if *mix > 0.005 {
+        draw_arc(
+            p,
+            center,
+            radius + 5.0,
+            start_angle,
+            active_sweep,
+            Stroke::new(3.5_f32, accent),
+        );
+    }
+
+    p.circle_filled(center, radius, Color32::from_rgb(32, 37, 46));
+    p.circle_stroke(
+        center,
+        radius,
+        Stroke::new(
+            1.5_f32,
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                Color32::from_rgb(65, 74, 88)
+            },
+        ),
+    );
+
+    let angle = start_angle + active_sweep;
+    let inner = Pos2::new(
+        center.x + angle.cos() * (radius * 0.35),
+        center.y + angle.sin() * (radius * 0.35),
+    );
+    let outer = Pos2::new(
+        center.x + angle.cos() * (radius - 3.0),
+        center.y + angle.sin() * (radius - 3.0),
+    );
+    p.line_segment(
+        [inner, outer],
+        Stroke::new(
+            2.5_f32,
+            if *mix > 0.005 {
+                accent
+            } else {
+                Color32::from_rgb(155, 165, 180)
+            },
+        ),
+    );
+
+    let pct = (*mix * 100.0).round() as i32;
+    let lbl = if pct == 0 {
+        "DRY".to_string()
+    } else if pct == 100 {
+        "100% WET".to_string()
+    } else {
+        format!("{}% WET", pct)
+    };
+    p.text(
+        Pos2::new(center.x, rect.bottom() - 21.0),
+        egui::Align2::CENTER_CENTER,
+        lbl,
+        FontId::monospace(10.5),
+        if pct > 0 {
+            accent
+        } else {
+            Color32::from_rgb(145, 155, 170)
+        },
+    );
+    p.text(
+        Pos2::new(center.x, rect.bottom() - 7.0),
+        egui::Align2::CENTER_CENTER,
+        caption,
+        FontId::monospace(8.5),
+        Color32::from_rgb(155, 168, 185),
+    );
 
     changed
 }

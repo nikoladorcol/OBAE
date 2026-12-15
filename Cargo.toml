@@ -1,10 +1,10 @@
 [package]
 name = "obae"
-version = "1.0.3-beta"
+version = "1.0.4-beta"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/nikoladorcol/OBAE"
-description = "OBAE (Open Broadcast Audio Editor) — modern standalone 2-to-6 track radio recording & fast editing workstation"
+description = "OBAE (Open Broadcast Audio Editor) — modern standalone 2-to-16 track radio recording & fast editing workstation"
 
 [dependencies]
 eframe = "0.29"

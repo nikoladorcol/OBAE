@@ -12,8 +12,8 @@ use crate::model::{
     format_timecode_full, parse_timecode, AudioBuffer, RecordMode, MAX_TRACKS,
 };
 use crate::ui::channel_strip::{
-    draw_comp_window, draw_eq_window, draw_master_comp_window, draw_master_eq_window,
-    draw_master_limiter_window, draw_slm_window,
+    draw_comp_window, draw_delay_window, draw_eq_window, draw_master_comp_window,
+    draw_master_eq_window, draw_master_limiter_window, draw_reverb_window, draw_slm_window,
 };
 use crate::ui::clip_list::{draw_clip_list_panel, ClipListAction, ClipListUiState};
 use crate::ui::clocks::{
@@ -101,10 +101,12 @@ pub struct ObaeApp {
     user_guide_section: usize,
     export_options: ExportOptions,
     pending_export: Option<ExportTarget>,
-    /// Separate compact windows for per-track 3-Band EQ, 1:2.4 Comp, and Soft Limiter (SLM).
+    /// Separate compact windows for per-track 3-Band EQ, 1:2.4 Comp, Soft Limiter (SLM), Reverb (RVB), and Delay (DLY).
     open_eq_track: Option<usize>,
     open_comp_track: Option<usize>,
     open_slm_track: Option<usize>,
+    open_rvb_track: Option<usize>,
+    open_dly_track: Option<usize>,
     /// Separate compact windows for Stereo Out (Master Bus) EQ, Comp, and Broadcast Limiter.
     open_master_eq: bool,
     open_master_comp: bool,
@@ -126,6 +128,8 @@ pub struct ObaeApp {
     /// Unsaved project exit confirmation modal state.
     show_exit_confirm_dialog: bool,
     allow_close_confirmed: bool,
+    /// Accessibility / Low-Vision global UI scale factor (1.00 ..= 1.50), persisted across restarts.
+    ui_scale: f32,
 }
 
 impl ObaeApp {
@@ -141,6 +145,14 @@ impl ObaeApp {
         if cliplist_backup_enabled {
             let _ = ensure_cliplist_backup_dir();
         }
+
+        let ui_scale = cc
+            .storage
+            .and_then(|s| s.get_string("obae_ui_scale"))
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|v| v.clamp(1.0, 1.5))
+            .unwrap_or(1.0);
+        cc.egui_ctx.set_zoom_factor(ui_scale);
 
         let project = Project::new(48000);
         let graph = PlaybackGraph::from_project(&project);
@@ -186,6 +198,8 @@ impl ObaeApp {
             open_eq_track: None,
             open_comp_track: None,
             open_slm_track: None,
+            open_rvb_track: None,
+            open_dly_track: None,
             open_master_eq: false,
             open_master_comp: false,
             open_master_limiter: false,
@@ -198,6 +212,7 @@ impl ObaeApp {
             sync_os_clipboard_marker: false,
             show_exit_confirm_dialog: false,
             allow_close_confirmed: false,
+            ui_scale,
         }
     }
 
@@ -528,7 +543,7 @@ impl ObaeApp {
         let mode = self.project.record_mode;
         let from = self.project.playhead;
         let immediate = punch_in_marker.map(|m| m <= from).unwrap_or(true);
-        let armed_mask: u8 = armed_indices.iter().fold(0_u8, |acc, &i| acc | (1 << i));
+        let armed_mask: u32 = armed_indices.iter().fold(0_u32, |acc, &i| acc | (1_u32 << i));
 
         let tracks: Vec<ActiveTrackRec> = armed_indices
             .iter()
@@ -1801,7 +1816,7 @@ impl ObaeApp {
                 self.project = Project::new(sr);
                 self.timeline.reset_track_heights();
                 self.sync_graph();
-                self.set_status("New empty project (2 tracks, add up to 6)");
+                self.set_status("New empty project (2 tracks, add up to 16)");
             }
             QepShortcut::OpenProject => self.open_project_dialog(),
             QepShortcut::SaveProject => {
@@ -1829,9 +1844,13 @@ impl eframe::App for ObaeApp {
             "obae_cliplist_backup",
             if self.cliplist_backup_enabled { "1" } else { "0" }.to_string(),
         );
+        storage.set_string("obae_ui_scale", format!("{:.2}", self.ui_scale));
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if (ctx.zoom_factor() - self.ui_scale).abs() > 0.005 {
+            ctx.set_zoom_factor(self.ui_scale);
+        }
         #[cfg(target_os = "macos")]
         {
             static HOOK_QUIT: std::sync::Once = std::sync::Once::new();
@@ -2196,6 +2215,8 @@ impl eframe::App for ObaeApp {
                             self.open_eq_track = None;
                             self.open_comp_track = None;
                             self.open_slm_track = None;
+                            self.open_rvb_track = None;
+                            self.open_dly_track = None;
                             self.timeline.reset_track_heights();
                             self.sync_graph();
                             self.set_status(format!(
@@ -2226,6 +2247,14 @@ impl eframe::App for ObaeApp {
                             self.sync_graph();
                         }
                         self.open_slm_track = Some(t);
+                        ui.close_menu();
+                    }
+                    if ui.button("Stereo Reverb (RVB)...").clicked() {
+                        self.open_rvb_track = Some(self.project.focused_track);
+                        ui.close_menu();
+                    }
+                    if ui.button("Stereo Delay (DLY)...").clicked() {
+                        self.open_dly_track = Some(self.project.focused_track);
                         ui.close_menu();
                     }
                     if ui.button("Arm / Disarm Focused Track (⌥R)").clicked() {
@@ -2308,6 +2337,30 @@ impl eframe::App for ObaeApp {
                     if ui.checkbox(&mut follow, "Follow Playhead (`)").changed() {
                         self.toggle_follow_playhead();
                     }
+                    ui.separator();
+                    ui.menu_button(
+                        format!("UI Scale / Low Vision ({:.0}%) ▸", self.ui_scale * 100.0),
+                        |ui| {
+                            for &(scale, label) in &[
+                                (1.00_f32, "100% — Normal (Default)"),
+                                (1.15_f32, "115% — Comfortable"),
+                                (1.25_f32, "125% — Large (Low Vision — Recommended)"),
+                                (1.40_f32, "140% — Extra Large (High Visibility)"),
+                                (1.50_f32, "150% — Maximum"),
+                            ] {
+                                let selected = (self.ui_scale - scale).abs() < 0.02;
+                                if ui.selectable_label(selected, label).clicked() {
+                                    self.ui_scale = scale;
+                                    ctx.set_zoom_factor(scale);
+                                    self.set_status(format!(
+                                        "UI Scale set to {:.0}% (saved automatically)",
+                                        scale * 100.0
+                                    ));
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
                 });
 
                 ui.menu_button("Help", |ui| {
@@ -2335,6 +2388,44 @@ impl eframe::App for ObaeApp {
                                     .strong(),
                             );
                         });
+                    ui.add_space(6.0);
+                    // One-click Low-Vision UI Scale dropdown right in the top bar!
+                    let scale_active = self.ui_scale > 1.02;
+                    let scale_txt = RichText::new(format!("Aa {:.0}%", self.ui_scale * 100.0))
+                        .font(FontId::monospace(10.0))
+                        .color(if scale_active {
+                            Color32::from_rgb(255, 232, 115)
+                        } else {
+                            Color32::from_rgb(205, 218, 236)
+                        })
+                        .strong();
+                    ui.menu_button(scale_txt, |ui| {
+                        ui.label(
+                            RichText::new("UI Scale (Accessibility / Low Vision)")
+                                .size(11.0)
+                                .color(Color32::from_rgb(150, 195, 245))
+                                .strong(),
+                        );
+                        ui.separator();
+                        for &(scale, label) in &[
+                            (1.00_f32, "100% — Normal"),
+                            (1.15_f32, "115% — Comfortable"),
+                            (1.25_f32, "125% — Large (Recommended)"),
+                            (1.40_f32, "140% — Extra Large"),
+                            (1.50_f32, "150% — Maximum"),
+                        ] {
+                            let selected = (self.ui_scale - scale).abs() < 0.02;
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.ui_scale = scale;
+                                ctx.set_zoom_factor(scale);
+                                self.set_status(format!(
+                                    "UI Scale set to {:.0}% (saved automatically)",
+                                    scale * 100.0
+                                ));
+                                ui.close_menu();
+                            }
+                        }
+                    });
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(format!(
@@ -2375,7 +2466,7 @@ impl eframe::App for ObaeApp {
 
                     // Right of Clocks: Row 1 (Transport, Arm Rec R/T, Record Mode, Markers) & Row 2 (Edit & Zoom)
                     ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
                             if ui.button("⏮").on_hover_text("Return Playhead: Start ↔ 00:00 (↩)").clicked() {
@@ -2521,7 +2612,7 @@ impl eframe::App for ObaeApp {
                         ui.add_space(5.0);
 
                         // Row 2: Quick Edit, Automation (+/-1dB, I/O), Sync All, Snap, Zoom
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
                             if ui.small_button("✂ Ripple Del").on_hover_text("Delete Selection with micro-crossfade (⌫ / ⌘⌫)").clicked() {
@@ -2663,7 +2754,7 @@ impl eframe::App for ObaeApp {
                                     .small()
                                     .fill(Color32::from_rgb(32, 92, 58)),
                                 )
-                                .on_hover_text("Add a new track (default 2, max 6)")
+                                .on_hover_text("Add a new track (default 2, max 16)")
                                 .clicked()
                             {
                                 if self.project.add_track() {
@@ -3154,6 +3245,8 @@ impl eframe::App for ObaeApp {
                         self.open_eq_track = None;
                         self.open_comp_track = None;
                         self.open_slm_track = None;
+                        self.open_rvb_track = None;
+                        self.open_dly_track = None;
                         self.timeline.reset_track_heights();
                         self.sync_graph();
                         self.set_status(format!(
@@ -3169,6 +3262,8 @@ impl eframe::App for ObaeApp {
                         self.open_eq_track = None;
                         self.open_comp_track = None;
                         self.open_slm_track = None;
+                        self.open_rvb_track = None;
+                        self.open_dly_track = None;
                         self.timeline.reset_track_heights();
                         self.sync_graph();
                         self.set_status(format!(
@@ -3220,6 +3315,52 @@ impl eframe::App for ObaeApp {
                         self.sync_graph();
                         self.set_status(format!(
                             "Track {} Soft Limiter (SLM): {}",
+                            t_idx + 1,
+                            if on { "ON" } else { "Bypassed" }
+                        ));
+                    }
+                }
+                TimelineAction::OpenReverb(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        if self.open_rvb_track == Some(t_idx) {
+                            self.open_rvb_track = None;
+                        } else {
+                            self.open_rvb_track = Some(t_idx);
+                        }
+                    }
+                }
+                TimelineAction::ToggleReverb(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        let tr = &mut self.project.tracks[t_idx];
+                        tr.reverb.enabled = !tr.reverb.enabled;
+                        let on = tr.reverb.enabled;
+                        self.project.modified = true;
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Track {} Reverb (RVB): {}",
+                            t_idx + 1,
+                            if on { "ON" } else { "Bypassed" }
+                        ));
+                    }
+                }
+                TimelineAction::OpenDelay(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        if self.open_dly_track == Some(t_idx) {
+                            self.open_dly_track = None;
+                        } else {
+                            self.open_dly_track = Some(t_idx);
+                        }
+                    }
+                }
+                TimelineAction::ToggleDelay(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        let tr = &mut self.project.tracks[t_idx];
+                        tr.delay.enabled = !tr.delay.enabled;
+                        let on = tr.delay.enabled;
+                        self.project.modified = true;
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Track {} Delay (DLY): {}",
                             t_idx + 1,
                             if on { "ON" } else { "Bypassed" }
                         ));
@@ -3410,6 +3551,42 @@ impl ObaeApp {
                 }
             } else {
                 self.open_slm_track = None;
+            }
+        }
+
+        // Separate compact Per-Track Stereo Reverb (RVB) window
+        if let Some(t_idx) = self.open_rvb_track {
+            if t_idx < self.project.tracks.len() {
+                let mut open = true;
+                let changed =
+                    draw_reverb_window(ctx, &mut self.project.tracks[t_idx], t_idx, &mut open);
+                if changed {
+                    self.project.modified = true;
+                    self.sync_graph();
+                }
+                if !open {
+                    self.open_rvb_track = None;
+                }
+            } else {
+                self.open_rvb_track = None;
+            }
+        }
+
+        // Separate compact Per-Track Stereo Delay (DLY) window
+        if let Some(t_idx) = self.open_dly_track {
+            if t_idx < self.project.tracks.len() {
+                let mut open = true;
+                let changed =
+                    draw_delay_window(ctx, &mut self.project.tracks[t_idx], t_idx, &mut open);
+                if changed {
+                    self.project.modified = true;
+                    self.sync_graph();
+                }
+                if !open {
+                    self.open_dly_track = None;
+                }
+            } else {
+                self.open_dly_track = None;
             }
         }
 

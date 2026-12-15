@@ -24,28 +24,35 @@
 
 ## Key Features
 
-- **Dynamic 1–6 Track Broadcast Timeline** (2 tracks by default, expandable up to 6) with crisp peak-accurate waveforms, bottom full-project Minimap, vertical track resizing, and inline track renaming.
+- **Dynamic 1–16 Track Broadcast Timeline + `STEREO OUT`** (2 tracks by default, expandable up to 16) with crisp peak-accurate waveforms, bottom full-project Minimap (with live recording indicator), vertical track resizing, axis-locked smooth scrolling, and inline track renaming.
 - **Classic Three-Cursor Workflow & Broadcast Audition Keys (`1`–`6`):**
   - Real absolute timecode clocks (`START`, `LENGTH`, `END`, `PLAYHEAD`) with superscript hundredths (`HH:MM:SS cc`).
   - Instant **Play Over Selection (`2`)** with seamless micro-crossfade preview before cutting, plus Play Selection (`1`), Before (`3`), After (`4`), Start (`5`), End (`6`), and Audition Jump.
-  - Fast Playhead nudging (`←/→` = 24 ms frame, `Shift+←/→` = ±0.50 s), dynamic live Looping (`L`), and scrubbing (`B`/`N`).
-- **Multi-Track Recording & Built-in PC Loopback:**
-  - Simultaneous multi-track recording (`OVERWRITE` / `INSERT`) + **Pre-Roll Punch-In from Next Marker (`T` → `Space`)**.
+  - Fast Playhead nudging (`←/→` = 24 ms frame, `Shift+←/→` = ±0.50 s), dynamic live Looping (`L`, including in Scrub `B`/`N`), and **Logic-style Follow Playhead (`▶| FOLLOW`, `` ` ``)** that smoothly rolls at the right edge and auto-pauses whenever you manually scroll back to inspect earlier audio.
+- **Multi-Track Recording, Broadcast Safety Lock & Built-in PC Loopback:**
+  - Simultaneous multi-track recording across up to 16 tracks (`OVERWRITE` / `INSERT`) + **Pre-Roll Punch-In from Next Marker (`T` → `Space`)**.
+  - **Broadcast Recording Safety Lock:** While recording is active, accidental playback/audition keys (`1`–`6`, `B`/`N`, `P`, `S`, `Esc`, Clip List preview, and timeline clicks) are locked out so only `Space` (or `■ Stop`) can end a live take.
   - **On-Demand Hardware Capture:** Opens your audio interface Capture stream *only* while a hardware track is armed — preventing pass-through feedback on broadcast consoles (such as Lawo / Digigram setups).
-  - **Built-in `PC Loopback (Stereo)` per track:** Captures all system/PC output audio **excluding OBAE's own playback** with zero virtual cables (WASAPI Process Loopback on Windows 10/11, CoreAudio Process Taps on macOS 14.2+).
-- **Fast Non-Destructive Editing & Pro Tools-Style Automation:**
-  - Click-free **Ripple Delete** with configurable micro-crossfade (`2–30 ms`), Erase, Crop Both, Insert Silence presets, and **Instant Slice-on-Click** on clip headers inside a selection.
+  - **Built-in `PC Loopback (Stereo)` per track:** Captures all system/PC output audio **excluding OBAE's own playback** with zero virtual cables (WASAPI Process Loopback on Windows 10/11, CoreAudio Process Taps on macOS 14.2+), with 1:1 playhead sync even during silence.
+- **Fast Non-Destructive Editing, Logic-Style Clip Fades & Pro Tools Automation:**
+  - **Visible Top-Corner Clip Fade Handles & Bendable Curves:** Drag a clip's top-left/top-right corner horizontally to create live Fade In / Fade Out with real-time waveform taper, and drag up/down on the fade line to bend between **Linear**, **Convex**, and **Concave** curves (double-click to reset).
+  - Multi-track **Ripple Delete** (with configurable `2–30 ms` micro-crossfade), Erase, Crop Both, Copy/Cut/Paste, Insert Silence presets, and **Instant Slice-on-Click** on clip headers inside a selection.
   - 100-level Undo/Redo, multi-track `SYNC` locking, `SNAP`, Peak Normalize (`Q`), Fade In/Out (`I`/`O`), ±1 dB selection gain ramps, and marquee multi-select for automation breakpoints.
-- **Per-Track Channel Strip & `STEREO OUT` Master Bus:**
+- **Per-Track Channel Strip (`EQ`, `CMP`, `SLM`, `RVB`, `DLY`) & `STEREO OUT` Master Bus:**
   - Per-track **3-Band Broadcast EQ (`EQ`)**, **One-Knob 1:2.4 Compressor (`CMP`)**, and **Broadcast Field-Recording Soft Limiter (`SLM`)** — engineered to rescue raw spiky field recordings in one click (with optional undoable *Bake to Track* before normalizing!).
+  - Per-track **Stereo Reverb (`RVB`)** (*Short / Long* type, Wet/Dry rotary knob, RT60 Reverb Time `0.2–6.0 s`) and **Stereo Delay (`DLY`)** (Wet/Dry rotary knob, Delay Time `20–1500 ms`) right below every track's volume fader.
   - Fixed **`STEREO OUT`** Master Bus with Master Volume, 3-Band EQ, 1:2.4 Comp, and **Broadcast Brickwall Peak Limiter** (`-1 / -3 / -9 dB` presets), applied identically to real-time playback and offline exports.
   - Unified `-60..+6 dB` broadcast PPM meter with 7-segment peak readout (auto-switching `IN`/`OUT`).
 - **Clip List, Bulk Export & Automatic Daily Backup:**
   - Background-threaded **Selection → Clip List (`F9`)**, **Multi-Track Sum → Clip List**, **Inverted Selection (`Shift+F9`)**, and **Make Mono** renders.
   - Export **WAV** (`16/24-bit PCM`, `32-bit float`, `44.1/48/96 kHz`), **MP3** (`128–320 kbps` CBR), plus **AIFF/M4A/CAF** on macOS — single clip or **Bulk Export** of multi-selected clips.
   - Optional **`File → Clip List Backup`** automatically saves compact 96 kbps MP3 safety backups in `BACKUP/<d-m-y>/` right next to OBAE.
-- **Self-Contained `.obae` Projects:** Saving `Show.obae` creates a clean `Show/` folder containing `Show/Show.obae` and lossless 24-bit WAV assets in `Show/media/`.
-- **Built-in Documentation:** Platform-specific Keyboard Shortcuts (`F1`) and a full interactive English **User Guide** right inside the `Help` menu.
+- **Accessibility (Low-Vision UI Scale `100%–150%`) & Unsaved-Changes Protection:**
+  - One-click **`Aa`** UI Scale selector in the top-right bar (and `View → UI Scale / Low Vision`) scales the entire interface cleanly to `115%`, `125%`, `140%`, or `150%` (saved automatically across restarts).
+  - Confirmation modal on exit whenever a project has unsaved changes (`Save & Quit`, `Discard & Quit`, `Cancel`).
+- **Self-Contained `.obae` Projects & Built-in Documentation:**
+  - Saving `Show.obae` creates a clean `Show/` folder containing `Show/Show.obae` and lossless 24-bit WAV assets in `Show/media/`.
+  - Platform-specific Keyboard Shortcuts (`F1`) and a full interactive English **User Guide** right inside the `Help` menu.
 
 ---
 
