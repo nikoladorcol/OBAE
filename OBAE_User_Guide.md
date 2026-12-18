@@ -20,17 +20,17 @@
 3. **Timeline & Track Headers (Center):**
    - **Dynamic 1 to 16 Tracks + Stereo Out** (starts with 2 tracks by default; add up to 16).
    - **Time Ruler & Marker Lane** at the top, with draggable `S` (Start), `E` (End), and Playhead handles.
-   - **Track Headers (Left):** Multi-track selection checkbox (`✓`), track name (double-click to rename), `EQ` / `CMP` / `SLM` row, `R` (Arm), `M` (Mute), `S` (Solo), `SYNC`, Mono/Stereo (`MO`/`ST`) selector, Input Channel / **PC Loopback** selector, track volume fader (`-∞` to `+12 dB`), and **`RVB` (Reverb) / `DLY` (Delay)** buttons below the volume bar.
-   - **Fixed `STEREO OUT` Master Strip (Bottom-Left):** Master volume, Master 3-Band `EQ`, Master 1:2.4 `CMP`, and Broadcast Brickwall Peak Limiter (`LIM`) with live Gain Reduction readout.
+   - **Track Headers (Left):** Multi-track selection checkbox (`✓`), track name (double-click to rename), `EQ` / `CMP` / `SLM` row (right-click any to quick-bypass), `R` (Arm), `M` (Mute), `S` (Solo), `SYNC`, Mono/Stereo (`MO`/`ST`) selector, Input Channel / **`Loopback record (stereo)`** selector, track volume fader (`-∞` to `+12 dB`, double-click resets to `0.0 dB`), and **`RVB` (Reverb) / `DLY` (Delay)** buttons below the volume bar.
+   - **Fixed `STEREO OUT` Master Strip (Bottom-Left):** Master volume (double-click resets to `0.0 dB`), Master 3-Band `EQ`, Master 1:2.4 `CMP`, Broadcast Brickwall Peak Limiter (`LIM`), and a **`▾`/`▸` Minimize / Maximize** toggle to shrink `STEREO OUT` to a single compact row.
    - **Project Minimap (Bottom):** Full-project waveform overview of all tracks, markers, selection highlight, and draggable viewport window.
-4. **Unified PPM Broadcast Meter & Clip List (Right Side):**
+4. **Unified PPM Broadcast Meter & Collapsible Clip List (Right Side):**
    - **7-Segment Peak Readout & Vertical PPM Meter (`-60` to `+6 dB`):** Automatically switches between `OUT` (pre-DAC mix bus, unclamped above `0 dB`) and `IN` (whenever one or more tracks are armed and idle/recording).
-   - **Clip List:** Staging bin for imported files, selection renders (`F9`), mono conversions, quick preview playback, drag-and-drop onto any track, and single or bulk export (`F12`).
+   - **Clip List:** Staging bin for imported files, selection renders (`F9`), mono conversions, quick preview playback, drag-and-drop onto any track, and single or bulk export (`F12`). Click **`▸`** at the top-right to collapse Clip List to the right edge, and click the **`◂ CLIPS`** edge tab to reopen it in one click.
 5. **Status Bar (Bottom):** Live feedback messages, centered background progress bar during long renders/exports, active selection info, record mode, micro-crossfade length, and total project duration.
 
 ---
 
-## 2. Audio Setup, Drivers & Built-in PC Loopback
+## 2. Audio Setup, Drivers & `Loopback record (stereo)`
 
 ### Selecting Audio Interfaces
 Open **`Audio / Session → Audio Devices & Drivers...`**:
@@ -39,13 +39,13 @@ Open **`Audio / Session → Audio Devices & Drivers...`**:
 - **Software Input Monitoring:** Off by default for zero-latency console/hardware monitoring; enable only if monitoring through headphones directly from OBAE.
 - **Session Sample Rate:** Choose `44100 Hz`, `48000 Hz` (broadcast default), or `96000 Hz`. Imported files are automatically resampled to match the session rate.
 
-### Built-in PC Loopback (Excludes OBAE's Own Playback)
-Every track includes a built-in **`PC Loopback (Stereo)`** option at the top of its Input dropdown:
+### `Loopback record (stereo)` (Excludes OBAE's Own Playback)
+Every track includes a built-in **`Loopback record (stereo)`** option at the top of its Input dropdown:
 - Captures **all system/PC output audio** (media players, browsers, VoIP/Zoom, etc.) digitally without external virtual cables and **without capturing OBAE's own playback**:
   - **Windows (10 Build 20348+ / Windows 11):** Uses native WASAPI Process Loopback (`EXCLUDE_TARGET_PROCESS_TREE`) with automatic fallback to standard WASAPI Loopback on older Windows 10 builds.
   - **macOS (14.2+ Sonoma / Sequoia):** Uses native CoreAudio Process Taps excluding OBAE's own process ID (macOS will ask once for *System Audio Recording* permission).
-- Selecting `PC Loopback (Stereo)` automatically switches the track to **Stereo (`ST`)**.
-- While only a `PC Loopback` track is armed, the hardware audio interface Capture stream stays completely closed — eliminating any chance of mixer feedback.
+- Selecting `Loopback record (stereo)` automatically switches the track to **Stereo (`ST`)**.
+- While only a `Loopback record (stereo)` track is armed, the hardware audio interface Capture stream stays completely closed — eliminating any chance of mixer feedback.
 
 ---
 
@@ -84,7 +84,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 
 ## 4. Recording (Multi-Track, Overwrite/Insert & Punch-In from Marker)
 
-1. Choose **Mono (`MO`)** or **Stereo (`ST`)** and select either a hardware input channel or **`PC Loopback (Stereo)`** on one or more tracks (up to 16 tracks simultaneously).
+1. Choose **Mono (`MO`)** or **Stereo (`ST`)** and select either a hardware input channel or **`Loopback record (stereo)`** on one or more tracks (up to 16 tracks simultaneously).
 2. Click **`R`** on the track header (or press `Option+R` on macOS / `Alt+R` on Windows) to arm the track. The right-side PPM meter switches to `IN` and displays live input level.
 3. Choose the **Record Mode** in the top Control Deck:
    - **`OVERWRITE`:** Replaces existing audio under the recording.
@@ -105,16 +105,24 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 - **Ruler Handles:** Drag the yellow **`S`** or red **`E`** handle directly on the Time Ruler (`S`/`E` handles take strict priority over the Playhead so you never lose your selection).
 - **Double-Click a Track Header:** Selects all audio on that track.
 
-### Clips, Slicing & Moving
+### Clips, Slicing, Moving, Duplicating & Clip Groups
 - **Select a Clip:** Click the top header bar of any clip.
-- **Instant Slice-on-Click / Slice-and-Drag:** If you have an active selection (`S`–`E`) inside a clip, clicking or dragging the clip's top header bar inside the selection instantly splits the clip into `Left | Selected | Right` in a single Undo step so you can drag, copy, or delete the middle piece immediately!
-- **Move Clips:** Hold **`Shift` + Drag** on a clip to move it along the track (or drag vertically to another track when `SYNC` is OFF).
+- **Instant Slice-on-Click / Slice-and-Drag:** If you have an active selection (`S`–`E`) inside a clip, clicking or dragging the clip's top header bar inside the selection instantly splits the clip into `Left | Selected | Right` in a single Undo step — and you can keep dragging smoothly across any number of tracks while holding the mouse button!
+- **Move Clips:** Drag a clip's header (or hold **`Shift` + Drag** on the waveform) to move it along the track or vertically across tracks when `SYNC` is OFF.
+- **Duplicate & Drag (`Option+Drag` macOS / `Alt+Drag` Windows):** Hold **`Option`** (macOS) or **`Alt`** (Windows) and drag any clip (or Clip Group) to duplicate it immediately and drop the copy anywhere on any track in a single Undo step.
+- **Clip Groups (`Option+Click` macOS / `Alt+Click` Windows):**
+  - Hold **`Option`** (macOS) or **`Alt`** (Windows) and click multiple clips across one or more tracks to multi-select them.
+  - Right-click any selected clip → **`Group N Selected Clips`** (or click **`Grp(N)`** in the top-left corner) to bind them into a synchronized Clip Group with a colored **`[G#]`** badge (saved in `.obae` projects).
+  - Moving, deleting (`Delete`/`Backspace` or right-click), or `Option/Alt+Drag` duplicating any member automatically applies to the entire Clip Group in 1 Undo step.
+  - Right-click any grouped clip to **`Remove from Clip Group`** (removes only that clip), **`Ungroup All`**, or **`Delete Clip Group`**.
+- **Auto-Match Overlap X-Fade:** Overlapping two clips on the same track automatically crossfades across the exact overlap duration (toggle **`Audio / Session → X-Fade: Auto-Match Overlap Length`** or set a fixed `0–2000 ms` duration).
+- **Delete All Markers:** Right-click any marker tag (or the marker lane) and choose **`Delete All Markers`** (undoable in 1 step).
 - **Shift Whole Track:** Hold **`Cmd+Shift+Drag`** (macOS) or **`Ctrl+Shift+Drag`** (Windows) to slide all clips and automation on a track together.
 - **Track Vertical Resize:** Drag the divider line between tracks, or hold **`Option+Scroll`** (macOS) / **`Alt+Scroll`** (Windows) to zoom track heights. Double-click a divider (or click `Fit`) to reset heights evenly.
 - **Horizontal Zoom:** `↑` / `↓` (coarse), `Shift+↑` / `Shift+↓` (fine), `Cmd/Ctrl + Scroll`, or toolbar `Z+`, `Z-`, `Z Sel`, `Z All`.
 
 ### Core Editing Operations
-- **Ripple Delete (`Backspace` / `Delete`):** Removes the selection and closes the gap with an automatic click-free micro-crossfade (configurable `2–30 ms` in `Audio / Session`). Respects **`SYNC`** locks on synced tracks!
+- **Ripple Delete (`Backspace` / `Delete`):** Removes the selection and closes the gap with an automatic click-free micro-crossfade (configurable `0–2000 ms` in `Audio / Session`). Respects **`SYNC`** locks on synced tracks!
 - **Erase (`Cmd+E` / `Ctrl+E`):** Replaces the selection with silence without shifting following audio.
 - **Crop Both (`Cmd+T` / `Ctrl+T`):** Keeps only the selected range and trims everything before `S` and after `E`.
 - **Insert Silence:** Use `Cmd+1`..`5` (macOS) / `Ctrl+1`..`5` (Windows) or right-click menu for instant `0.2s`, `0.5s`, `1s`, `5s`, or `10s` silence insertion at the Playhead.
@@ -128,7 +136,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 Each track carries a non-destructive Pro Tools-style volume automation curve (`-∞` to `+12 dB`):
 - **Add Breakpoint:** Double-click on the automation line/lane.
 - **Delete Breakpoint:** Double-click an existing dot, or `Option+Click` (macOS) / `Alt+Click` (Windows) on a dot.
-- **Marquee Multi-Select Points:** Hold **`Cmd+Drag`** (macOS) or **`Ctrl+Drag`** (Windows) across multiple automation dots to box-select them, drag them together as a group, or press **`Backspace`** to delete all selected points.
+- **Marquee Multi-Select Points:** Hold **`Cmd+Drag`** (macOS) or **`Ctrl+Drag`** (Windows) across multiple automation dots to box-select them, drag them together as a group, or press **`Backspace`** to delete all selected points. Dragging any dot (or selected group) stops cleanly at adjacent breakpoints and never crosses over neighbors.
 - **Selection Gain (`+` / `-` or `Cmd/Ctrl + ↑ / ↓`):** Nudges the selected range up or down by `1 dB` using clean 4-point automation ramps.
 - **Fade In (`I`) / Fade Out (`O`):** Applies smooth broadcast volume fade-in or fade-out ramps across the current selection.
 
@@ -212,6 +220,9 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Jump Playhead to Prev / Next Clip | `⇧⌥←`/`→` (or `⇧PgUp`/`PgDn`) | `Shift+Alt+←`/`→` (or `Shift+PgUp`/`PgDn`) |
 | Drop Marker / Prev / Next Marker | `M` / `J` / `K` | `M` / `J` / `K` |
 | Move Clip / Shift Whole Track | `⇧+Drag` / `⌘+⇧+Drag` | `Shift+Drag` / `Ctrl+Shift+Drag` |
+| Duplicate Clip (or Group) & Drag | `⌥+Drag` | `Alt+Drag` |
+| Multi-Select Clips for Clip Group | `⌥+Click` | `Alt+Click` |
+| Reset Track / Stereo Out Volume to `0.0 dB` | Double-Click `VOL`/`OUT` | Double-Click `VOL`/`OUT` |
 | Ripple Delete / Erase / Crop Both | `⌫` / `⌘E` / `⌘T` | `Backspace`/`Del` / `Ctrl+E` / `Ctrl+T` |
 | Insert Silence (`0.2 / 0.5 / 1 / 5 / 10s`) | `⌘1` .. `⌘5` | `Ctrl+1` .. `Ctrl+5` |
 | Selection Gain `+1 dB` / `-1 dB` | `+`/`-` (or `⌘↑`/`⌘↓`) | `+`/`-` (or `Ctrl+↑`/`Ctrl+↓`) |

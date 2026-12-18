@@ -1643,7 +1643,7 @@ impl ObaeApp {
                             t + 1,
                             if armed {
                                 if self.project.tracks[t].input_loopback {
-                                    "ARMED (PC Loopback Stereo — excludes OBAE)"
+                                    "ARMED (Loopback record (stereo) — excludes OBAE)"
                                 } else {
                                     "ARMED for recording"
                                 }
@@ -1718,7 +1718,7 @@ impl ObaeApp {
                 }
             }
             QepShortcut::RippleDelete => {
-                // If automation points were box-selected with Cmd/Ctrl+Drag, Backspace deletes them!
+                // 1) If automation points were box-selected with Cmd/Ctrl+Drag, Backspace deletes them!
                 let deleted_auto = self.timeline.delete_selected_auto_points(&mut self.project);
                 if deleted_auto > 0 {
                     self.sync_graph();
@@ -1726,6 +1726,15 @@ impl ObaeApp {
                         "Deleted {} selected automation point(s)",
                         deleted_auto
                     ));
+                } else if self.timeline.selected_clips.len() > 1 {
+                    // 2) Synced deletion for Clip Groups or Alt/Option multi-selected clips across tracks!
+                    let targets = std::mem::take(&mut self.timeline.selected_clips);
+                    self.timeline.selected_clip = None;
+                    let deleted = self.project.delete_clips_list(&targets);
+                    if deleted > 0 {
+                        self.sync_graph();
+                        self.set_status(format!("Deleted {} grouped/selected clip(s)", deleted));
+                    }
                 } else {
                     let lbl = self.project.selected_tracks_label();
                     let multi = self.project.active_selected_tracks().len() > 1;
@@ -1770,6 +1779,7 @@ impl ObaeApp {
                 self.project.select_current_clip();
             }
             QepShortcut::SelectAllTrack => {
+                self.timeline.selected_clips.clear();
                 self.project.select_all_on_track();
             }
             QepShortcut::FadeIn => {
@@ -2320,18 +2330,51 @@ impl eframe::App for ObaeApp {
                         }
                     }
                     ui.separator();
+                    if ui
+                        .checkbox(
+                            &mut self.project.auto_overlap_xfade,
+                            "X-Fade: Auto-Match Overlap Length",
+                        )
+                        .on_hover_text(
+                            "Automatically sets clip crossfade duration to the exact overlap length when clips overlap on the same track",
+                        )
+                        .changed()
+                    {
+                        self.project.recompute_all_overlap_crossfades();
+                        self.sync_graph();
+                        self.set_status(if self.project.auto_overlap_xfade {
+                            "X-Fade set to Auto-Match Clip Overlap Length".to_string()
+                        } else {
+                            format!(
+                                "X-Fade set to fixed max {:.0} ms",
+                                self.project.micro_crossfade_ms
+                            )
+                        });
+                    }
                     ui.horizontal(|ui| {
-                        ui.label("Ripple Micro-Crossfade (ms):");
-                        ui.add(
-                            egui::DragValue::new(&mut self.project.micro_crossfade_ms)
-                                .range(2.0..=30.0)
-                                .speed(0.5),
-                        );
+                        ui.label("Ripple / Fixed X-Fade (ms):");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut self.project.micro_crossfade_ms)
+                                    .range(0.0..=2000.0)
+                                    .speed(1.0),
+                            )
+                            .changed()
+                        {
+                            if !self.project.auto_overlap_xfade {
+                                self.project.recompute_all_overlap_crossfades();
+                                self.sync_graph();
+                            }
+                        }
                     });
                 });
 
                 ui.menu_button("View", |ui| {
                     ui.checkbox(&mut self.show_clip_list, "Show Clip List");
+                    ui.checkbox(
+                        &mut self.timeline.stereo_out_minimized,
+                        "Minimize STEREO OUT (Single Row)",
+                    );
                     ui.checkbox(&mut self.timeline.show_automation, "Show Volume Automation");
                     let mut follow = self.timeline.follow_playhead;
                     if ui.checkbox(&mut follow, "Follow Playhead (`)").changed() {
@@ -2820,12 +2863,17 @@ impl eframe::App for ObaeApp {
                         } else {
                             format!("Focus: Track {}", self.project.focused_track + 1)
                         };
+                        let xfade_lbl = if self.project.auto_overlap_xfade {
+                            format!("Overlap ({:.0}ms)", self.project.micro_crossfade_ms)
+                        } else {
+                            format!("{:.0}ms", self.project.micro_crossfade_ms)
+                        };
                         ui.label(
                             RichText::new(format!(
-                                "{}  |  RecMode: {:?}  |  XFade: {:.0}ms  |  Total: {}",
+                                "{}  |  RecMode: {:?}  |  XFade: {}  |  Total: {}",
                                 sel_info,
                                 self.project.record_mode,
-                                self.project.micro_crossfade_ms,
+                                xfade_lbl,
                                 format_timecode_full(
                                     self.project.content_end(),
                                     self.project.sample_rate
@@ -2997,8 +3045,58 @@ impl eframe::App for ObaeApp {
                     ClipListAction::StartDragClip(id) => {
                         self.timeline.dragging_clip_list_id = Some(id);
                     }
+                    ClipListAction::HidePanel => {
+                        self.show_clip_list = false;
+                        self.set_status("Clip List hidden (click right-edge tab to reopen)");
+                    }
                 }
             }
+        } else {
+            // Compact right-edge tab so the user can reopen Clip List with 1 click!
+            egui::SidePanel::right("qep_clip_list_collapsed")
+                .exact_width(26.0)
+                .resizable(false)
+                .frame(
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(24, 29, 38))
+                        .inner_margin(egui::Margin::symmetric(2.0, 8.0))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 66, 84))),
+                )
+                .show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        let expand_btn = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("◂")
+                                        .font(FontId::monospace(12.0))
+                                        .color(Color32::from_rgb(230, 238, 250))
+                                        .strong(),
+                                )
+                                .fill(Color32::from_rgb(42, 52, 68))
+                                .min_size(Vec2::new(20.0, 22.0)),
+                            )
+                            .on_hover_text("Open Clip List panel");
+                        if expand_btn.clicked() {
+                            self.show_clip_list = true;
+                        }
+                        ui.add_space(6.0);
+                        let stack = format!("C\nL\nI\nP\nS\n({})", self.project.clip_list.len());
+                        let tab_lbl = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(stack)
+                                        .font(FontId::monospace(9.5))
+                                        .color(Color32::from_rgb(155, 175, 200))
+                                        .strong(),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Click to open Clip List panel");
+                        if tab_lbl.clicked() {
+                            self.show_clip_list = true;
+                        }
+                    });
+                });
         }
 
         // 7. Unified Vertical Studio Level Meter (left of Clip List; dedicated compact 80s readout box on top, -60..+6 dB)
@@ -3445,6 +3543,56 @@ impl eframe::App for ObaeApp {
                         self.set_status("Duplicated clip");
                     }
                 }
+                TimelineAction::GroupSelectedClips(clips) => {
+                    if let Some(gid) = self.project.group_clips(&clips) {
+                        let members = self.project.clips_in_group(gid);
+                        self.timeline.selected_clips = members.clone();
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Grouped {} clips into synced Clip Group",
+                            members.len()
+                        ));
+                    }
+                }
+                TimelineAction::RemoveFromClipGroup { track_idx, clip_id } => {
+                    if self.project.remove_clip_from_group(track_idx, clip_id) {
+                        self.timeline
+                            .selected_clips
+                            .retain(|&x| x != (track_idx, clip_id));
+                        self.sync_graph();
+                        self.set_status("Removed clip from Clip Group");
+                    }
+                }
+                TimelineAction::UngroupClipGroup(gid) => {
+                    let n = self.project.ungroup_clip_group(gid);
+                    if n > 0 {
+                        self.timeline.selected_clips.clear();
+                        self.sync_graph();
+                        self.set_status(format!("Ungrouped {} clip(s)", n));
+                    }
+                }
+                TimelineAction::DeleteClipOrGroup { track_idx, clip_id } => {
+                    let n = self.project.delete_clip_or_group(track_idx, clip_id);
+                    if n > 0 {
+                        self.timeline.selected_clips.clear();
+                        self.timeline.selected_clip = None;
+                        self.sync_graph();
+                        self.set_status(if n > 1 {
+                            format!("Deleted Clip Group ({} clips)", n)
+                        } else {
+                            "Deleted clip".to_string()
+                        });
+                    }
+                }
+                TimelineAction::DeleteSelectedClips(clips) => {
+                    let n = self.project.delete_clips_list(&clips);
+                    if n > 0 {
+                        self.timeline.selected_clips.clear();
+                        self.timeline.selected_clip = None;
+                        self.sync_graph();
+                        self.set_status(format!("Deleted {} selected clip(s)", n));
+                    }
+                }
                 TimelineAction::InsertSilence(secs) => {
                     self.project.insert_silence(secs);
                     self.sync_graph();
@@ -3465,6 +3613,12 @@ impl eframe::App for ObaeApp {
                         "Marker added at {}",
                         format_timecode_full(s, self.project.sample_rate)
                     ));
+                }
+                TimelineAction::DeleteAllMarkers => {
+                    let n = self.project.clear_all_markers();
+                    if n > 0 {
+                        self.set_status(format!("Deleted all {} marker(s)", n));
+                    }
                 }
                 TimelineAction::CopySelectionToClipList => {
                     self.handle_shortcut(QepShortcut::CopySelectionToClipList);

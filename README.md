@@ -24,20 +24,21 @@
 
 ## Key Features
 
-- **Dynamic 1–16 Track Broadcast Timeline + `STEREO OUT`** (2 tracks by default, expandable up to 16) with crisp peak-accurate waveforms, bottom full-project Minimap (with live recording indicator), vertical track resizing, axis-locked smooth scrolling, and inline track renaming.
+- **Dynamic 1–16 Track Broadcast Timeline + Collapsible `STEREO OUT` & Clip List** (2 tracks by default, expandable up to 16) with crisp peak-accurate waveforms, bottom full-project Minimap (with live recording indicator), single-row **`STEREO OUT` Minimize/Maximize** toggle, collapsible right-edge **Clip List** drawer, vertical track resizing, axis-locked smooth scrolling, double-click `0.0 dB` volume reset, and inline track renaming.
 - **Classic Three-Cursor Workflow & Broadcast Audition Keys (`1`–`6`):**
   - Real absolute timecode clocks (`START`, `LENGTH`, `END`, `PLAYHEAD`) with superscript hundredths (`HH:MM:SS cc`).
   - Instant **Play Over Selection (`2`)** with seamless micro-crossfade preview before cutting, plus Play Selection (`1`), Before (`3`), After (`4`), Start (`5`), End (`6`), and Audition Jump.
   - Fast Playhead nudging (`←/→` = 24 ms frame, `Shift+←/→` = ±0.50 s), dynamic live Looping (`L`, including in Scrub `B`/`N`), and **Logic-style Follow Playhead (`▶| FOLLOW`, `` ` ``)** that smoothly rolls at the right edge and auto-pauses whenever you manually scroll back to inspect earlier audio.
-- **Multi-Track Recording, Broadcast Safety Lock & Built-in PC Loopback:**
+- **Multi-Track Recording, Broadcast Safety Lock & `Loopback record (stereo)`:**
   - Simultaneous multi-track recording across up to 16 tracks (`OVERWRITE` / `INSERT`) + **Pre-Roll Punch-In from Next Marker (`T` → `Space`)**.
   - **Broadcast Recording Safety Lock:** While recording is active, accidental playback/audition keys (`1`–`6`, `B`/`N`, `P`, `S`, `Esc`, Clip List preview, and timeline clicks) are locked out so only `Space` (or `■ Stop`) can end a live take.
   - **On-Demand Hardware Capture:** Opens your audio interface Capture stream *only* while a hardware track is armed — preventing pass-through feedback on broadcast consoles (such as Lawo / Digigram setups).
-  - **Built-in `PC Loopback (Stereo)` per track:** Captures all system/PC output audio **excluding OBAE's own playback** with zero virtual cables (WASAPI Process Loopback on Windows 10/11, CoreAudio Process Taps on macOS 14.2+), with 1:1 playhead sync even during silence.
-- **Fast Non-Destructive Editing, Logic-Style Clip Fades & Pro Tools Automation:**
-  - **Visible Top-Corner Clip Fade Handles & Bendable Curves:** Drag a clip's top-left/top-right corner horizontally to create live Fade In / Fade Out with real-time waveform taper, and drag up/down on the fade line to bend between **Linear**, **Convex**, and **Concave** curves (double-click to reset).
-  - Multi-track **Ripple Delete** (with configurable `2–30 ms` micro-crossfade), Erase, Crop Both, Copy/Cut/Paste, Insert Silence presets, and **Instant Slice-on-Click** on clip headers inside a selection.
-  - 100-level Undo/Redo, multi-track `SYNC` locking, `SNAP`, Peak Normalize (`Q`), Fade In/Out (`I`/`O`), ±1 dB selection gain ramps, and marquee multi-select for automation breakpoints.
+  - **Built-in `Loopback record (stereo)` per track:** Captures all system/PC output audio **excluding OBAE's own playback** with zero virtual cables (WASAPI Process Loopback on Windows 10/11, CoreAudio Process Taps on macOS 14.2+), with 1:1 playhead sync even during silence.
+- **Fast Non-Destructive Editing, Clip Groups, Overlap X-Fade & Pro Tools Automation:**
+  - **Clip Groups & `Option`/`Alt+Drag` Duplicate:** Hold `Option` (macOS) / `Alt` (Windows) + Click clips across multiple tracks to group them (`[G#]` badge) for synchronized moving, deleting, and duplicating, with **`Remove from Clip Group`** on any grouped clip. Hold `Option`/`Alt` + Drag any clip or group to duplicate and place it anywhere.
+  - **Auto-Match Overlap X-Fade & Logic-Style Corner Fades:** Overlapping clips on a track automatically crossfade across the exact overlap length (or fixed `0–2000 ms`). Drag a clip's top-left/top-right corner horizontally to create live Fade In / Fade Out with real-time waveform taper, and drag up/down on the fade line to bend between **Linear**, **Convex**, and **Concave** curves.
+  - Multi-track **Ripple Delete**, Erase, Crop Both, Copy/Cut/Paste, Insert Silence presets, **Instant Slice-on-Click** with continuous cross-track dragging, and **Delete All Markers** via right-click on any marker.
+  - 100-level Undo/Redo, multi-track `SYNC` locking, `SNAP`, Peak Normalize (`Q`), Fade In/Out (`I`/`O`), ±1 dB selection gain ramps, neighbor-clamped automation dots, and marquee multi-select for automation breakpoints.
 - **Per-Track Channel Strip (`EQ`, `CMP`, `SLM`, `RVB`, `DLY`) & `STEREO OUT` Master Bus:**
   - Per-track **3-Band Broadcast EQ (`EQ`)**, **One-Knob 1:2.4 Compressor (`CMP`)**, and **Broadcast Field-Recording Soft Limiter (`SLM`)** — engineered to rescue raw spiky field recordings in one click (with optional undoable *Bake to Track* before normalizing!).
   - Per-track **Stereo Reverb (`RVB`)** (*Short / Long* type, Wet/Dry rotary knob, RT60 Reverb Time `0.2–6.0 s`) and **Stereo Delay (`DLY`)** (Wet/Dry rotary knob, Delay Time `20–1500 ms`) right below every track's volume fader.

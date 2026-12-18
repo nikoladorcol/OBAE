@@ -58,9 +58,13 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Double-Click / ⌥Click", "Add / Delete Volume Automation Dot"),
             ("⌘ + Drag (in waveform)", "Marquee Multi-Select Automation Dots (⌫ to delete)"),
             ("⇧ + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
+            ("⌥ + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
+            ("⌥ + Click (on clips)", "Multi-select clips across tracks → Group / Synced Move & Delete"),
+            ("Right-Click Clip / Marker", "Remove from Clip Group / Ungroup  •  Delete All Markers"),
             ("⌘ + ⇧ + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
             ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
+            ("Double-Click VOL / OUT Slider", "Reset Track or Stereo Out Volume to 0.0 dB"),
             ("Drag Divider / ⌥ + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
         ],
     ),
@@ -134,9 +138,13 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Double-Click / Alt+Click", "Add / Delete Volume Automation Dot"),
             ("Ctrl + Drag (in waveform)", "Marquee Multi-Select Automation Dots (Backspace to delete)"),
             ("Shift + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
+            ("Alt + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
+            ("Alt + Click (on clips)", "Multi-select clips across tracks → Group / Synced Move & Delete"),
+            ("Right-Click Clip / Marker", "Remove from Clip Group / Ungroup  •  Delete All Markers"),
             ("Ctrl + Shift + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
             ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
+            ("Double-Click VOL / OUT Slider", "Reset Track or Stereo Out Volume to 0.0 dB"),
             ("Drag Divider / Alt + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
         ],
     ),
@@ -210,7 +218,7 @@ pub fn draw_shortcuts_window(ctx: &Context, open: &mut bool) {
 
 const GUIDE_SECTIONS: &[&str] = &[
     "1. Interface Overview",
-    "2. Audio & PC Loopback",
+    "2. Audio & Loopback Record",
     "3. Transport & Audition",
     "4. Recording & Punch-In",
     "5. Timeline & Fast Editing",
@@ -427,7 +435,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 );
                             }
                             1 => {
-                                guide_h1(ui, "2. Audio Setup, Drivers & Built-in PC Loopback");
+                                guide_h1(ui, "2. Audio Setup, Drivers & Loopback Record (Stereo)");
                                 guide_h2(ui, "Selecting Studio Audio Interfaces");
                                 guide_p(
                                     ui,
@@ -443,20 +451,20 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                     "Software Input Monitoring:",
                                     "Off by default for zero-latency console/hardware monitoring. Enable in Audio Devices only if monitoring live microphone input directly through OBAE.",
                                 );
-                                guide_h2(ui, "Built-in PC Loopback (Excludes OBAE's Own Playback)");
+                                guide_h2(ui, "Loopback record (stereo) — Excludes OBAE's Own Playback");
                                 guide_p(
                                     ui,
-                                    "At the top of every track's Input dropdown, choose PC Loopback (Stereo) to digitally record all audio playing on your computer (browsers, MP3 players, Zoom/VoIP) without external virtual cables and without recording OBAE's own playback.",
+                                    "At the top of every track's Input dropdown, choose Loopback record (stereo) to digitally record all audio playing on your computer (browsers, MP3 players, Zoom/VoIP) without external virtual cables and without recording OBAE's own playback.",
                                 );
                                 guide_bullet(
                                     ui,
                                     "Automatic Stereo:",
-                                    "Selecting PC Loopback immediately switches the track to Stereo (ST).",
+                                    "Selecting Loopback record (stereo) immediately switches the track to Stereo (ST).",
                                 );
                                 guide_bullet(
                                     ui,
                                     "Zero Console Loop:",
-                                    "When only PC Loopback tracks are armed, OBAE keeps the hardware interface input completely closed — so you can keep your PC fader raised on the console with zero feedback.",
+                                    "When only Loopback record (stereo) tracks are armed, OBAE keeps the hardware interface input completely closed — so you can keep your PC fader raised on the console with zero feedback.",
                                 );
                                 guide_tip(
                                     ui,
@@ -577,12 +585,37 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "Instant Slice-on-Click / Drag:",
-                                    "With a selection active inside a clip, click or drag the clip's top header bar inside the selection to split it into Left | Selected | Right in one Undo step!",
+                                    "With a selection active inside a clip, click or drag the clip's top header bar inside the selection to split it into Left | Selected | Right in one Undo step — and keep dragging smoothly across any track while holding the mouse button!",
                                 );
                                 guide_bullet(
                                     ui,
                                     &format!("{}Drag  /  {}{}Drag:", shf, cmd, shf),
                                     "Move individual clip along track (or across tracks when SYNC is off)  /  Shift the entire track horizontally.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("{}Drag (Duplicate & Move):", opt),
+                                    "Hold Option (macOS) / Alt (Windows) and drag any clip (or Clip Group) to immediately duplicate it and drag the copy anywhere across tracks in one Undo step.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    &format!("Clip Groups ({}Click + Right-Click):", opt),
+                                    "Hold Option (macOS) / Alt (Windows) and click multiple clips across one or more tracks, then right-click → Group Selected Clips (or click Grp(N)) to lock them together with a [G#] badge for synchronized moving, deleting, and duplicating. Right-click any grouped clip for Remove from Clip Group, Ungroup All, or Delete Clip Group.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Auto-Match Overlap X-Fade:",
+                                    "Overlapping two clips on the same track automatically crossfades across the exact overlap length (configurable in Audio / Session → X-Fade: Auto-Match Overlap Length or 0–2000 ms fixed).",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Delete All Markers:",
+                                    "Right-click any marker tag (or the markers lane) and choose Delete All Markers to clear all markers in one Undo step.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Workspace Controls:",
+                                    "Double-click any Track VOL or STEREO OUT slider/readout to reset to 0.0 dB. Click ▾/▸ on STEREO OUT to minimize it to a single row, and click ▸ on the Clip List header to hide it to the right edge (click ◂ CLIPS to reopen).",
                                 );
                                 guide_h2(ui, "Fast Broadcast Edits");
                                 guide_bullet(
@@ -622,7 +655,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                     ui,
                                     &format!("Marquee Multi-Select ({}Drag):", cmd),
                                     &format!(
-                                        "Box-select multiple automation dots to drag them together as a group, or press {} to delete all selected points.",
+                                        "Box-select multiple automation dots to drag them together as a group, or press {} to delete all selected points. Dragging any dot (or group) stops cleanly at adjacent breakpoints without crossing over.",
                                         del
                                     ),
                                 );

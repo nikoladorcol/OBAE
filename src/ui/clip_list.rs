@@ -17,6 +17,7 @@ pub enum ClipListAction {
     CopySelectionToClipList,
     CopyInvertedToClipList,
     StartDragClip(u64),
+    HidePanel,
 }
 
 pub struct ClipListUiState {
@@ -91,6 +92,22 @@ pub fn draw_clip_list_panel(
                 .strong(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("▸")
+                            .font(FontId::monospace(11.0))
+                            .color(Color32::from_rgb(215, 224, 238))
+                            .strong(),
+                    )
+                    .fill(Color32::from_rgb(40, 48, 62))
+                    .min_size(egui::Vec2::new(20.0, 18.0)),
+                )
+                .on_hover_text("Hide Clip List panel (click right-edge tab to reopen)")
+                .clicked()
+            {
+                actions.push(ClipListAction::HidePanel);
+            }
             if project.clip_list.len() > 1 {
                 let all_sel = state.selected_ids.len() == project.clip_list.len();
                 if ui

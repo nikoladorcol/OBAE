@@ -606,6 +606,12 @@ pub struct TrackClip {
     pub fade_in_curve: f32,
     /// Fade-out curve shape (`-1.0` concave .. `0.0` linear .. `+1.0` convex).
     pub fade_out_curve: f32,
+    /// True when `fade_in_samples` was auto-applied from a clip overlap (live-updates as clips move).
+    pub auto_fade_in: bool,
+    /// True when `fade_out_samples` was auto-applied from a clip overlap (live-updates as clips move).
+    pub auto_fade_out: bool,
+    /// Optional Clip Group ID synchronizing move/delete/duplicate across multiple clips & tracks.
+    pub group_id: Option<u64>,
 }
 
 impl TrackClip {

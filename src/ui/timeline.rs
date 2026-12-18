@@ -12,6 +12,7 @@ pub const TRACK_MANUAL_MIN_HEIGHT: f32 = 76.0;   // Users can still manually shr
 pub const RULER_HEIGHT: f32 = 24.0;
 pub const MARKER_LANE_HEIGHT: f32 = 20.0;
 pub const MINIMAP_HEIGHT: f32 = 48.0;
+pub const MINIMAP_MINIMIZED_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Debug)]
 pub enum TimelineAction {
@@ -54,12 +55,24 @@ pub enum TimelineAction {
         track_idx: usize,
         clip_id: u64,
     },
+    GroupSelectedClips(Vec<(usize, u64)>),
+    RemoveFromClipGroup {
+        track_idx: usize,
+        clip_id: u64,
+    },
+    UngroupClipGroup(u64),
+    DeleteClipOrGroup {
+        track_idx: usize,
+        clip_id: u64,
+    },
+    DeleteSelectedClips(Vec<(usize, u64)>),
     InsertSilence(f64),
     FadeIn,
     FadeOut,
     GainDelta(f32),
     OpenNormalizeDialog,
     AddMarkerAt(u64),
+    DeleteAllMarkers,
     CopySelectionToClipList,
     CopyInvertedToClipList,
     DropClipListItem {
@@ -96,11 +109,14 @@ enum DragMode {
         cur_pos: Pos2,
     },
     MoveMarker { marker_id: u64 },
-    MoveClip {
-        from_track: usize,
-        clip_id: u64,
-        grab_offset_samples: i64,
+    MoveClips {
+        /// Track canvas that owns `resp.dragged()` — never mutates mid-drag so cross-track dragging never freezes!
+        origin_track: usize,
+        anchor_track: usize,
+        anchor_sample: i64,
+        primary_clip_id: u64,
         sync_selection: bool,
+        is_duplicate_drag: bool,
     },
     MoveWholeTrack {
         track_idx: usize,
@@ -146,9 +162,20 @@ pub struct TimelineState {
     pub vertical_zoom: f32,
     pub show_automation: bool,
     pub follow_playhead: bool,
+    /// When true, collapses the bottom STEREO OUT + minimap strip to a single compact 24px row.
+    pub stereo_out_minimized: bool,
     drag_mode: DragMode,
     undo_pushed_for_drag: bool,
     pub selected_clip: Option<(usize, u64)>,
+    /// Multi-clip selection across tracks (Option/Alt+Click or clicking a Clip Group).
+    pub selected_clips: Vec<(usize, u64)>,
+    /// Snapshot of clips currently being dragged: `(clip_id, orig_track, cur_track, orig_start)`.
+    clip_drag_items: Vec<(u64, usize, usize, u64)>,
+    /// Locked clip target captured at the exact moment the user right-clicks a track canvas,
+    /// so moving the mouse over the popup menu never changes or drops the right-clicked clip!
+    context_menu_clip: Option<(usize, u64)>,
+    /// Locked timeline sample captured on right-click in the markers lane.
+    context_menu_marker_sample: Option<u64>,
     /// Inline track rename state (double-click track name or Right-Click -> Rename Track).
     pub renaming_track: Option<usize>,
     pub rename_track_buf: String,
@@ -172,9 +199,14 @@ impl Default for TimelineState {
             vertical_zoom: 1.0,
             show_automation: true,
             follow_playhead: true,
+            stereo_out_minimized: false,
             drag_mode: DragMode::None,
             undo_pushed_for_drag: false,
             selected_clip: None,
+            selected_clips: Vec::new(),
+            clip_drag_items: Vec::new(),
+            context_menu_clip: None,
+            context_menu_marker_sample: None,
             renaming_track: None,
             rename_track_buf: String::new(),
             rename_track_just_opened: false,
@@ -192,6 +224,18 @@ impl TimelineState {
     pub fn reset_track_heights(&mut self) {
         self.track_heights.clear();
         self.vertical_scroll_y = 0.0;
+    }
+
+    /// Keep `selected_clip` and `selected_clips` synced with clips that still exist in `project`.
+    pub fn sanitize_selected_clips(&mut self, project: &Project) {
+        self.selected_clips.retain(|&(ti, cid)| {
+            ti < project.tracks.len() && project.tracks[ti].clips.iter().any(|c| c.id == cid)
+        });
+        if let Some((ti, cid)) = self.selected_clip {
+            if ti >= project.tracks.len() || !project.tracks[ti].clips.iter().any(|c| c.id == cid) {
+                self.selected_clip = self.selected_clips.first().copied();
+            }
+        }
     }
 
     /// Delete all currently selected automation points (from Cmd/Ctrl+Drag marquee) in 1 Undo step.
@@ -354,14 +398,20 @@ pub fn draw_timeline(
     input_channel_names: &[String],
 ) -> Vec<TimelineAction> {
     let mut actions = Vec::new();
+    state.sanitize_selected_clips(project);
     let avail = ui.available_rect_before_wrap();
     let total_w = avail.width().max(400.0);
     let total_h = avail.height().max(260.0);
     let wave_w = (total_w - TRACK_HEADER_WIDTH).max(200.0);
 
     let num_tracks = project.tracks.len().max(1);
+    let bottom_bar_h = if state.stereo_out_minimized {
+        MINIMAP_MINIMIZED_HEIGHT
+    } else {
+        MINIMAP_HEIGHT
+    };
     let tracks_viewport_h =
-        (total_h - RULER_HEIGHT - MARKER_LANE_HEIGHT - MINIMAP_HEIGHT - 8.0).max(160.0);
+        (total_h - RULER_HEIGHT - MARKER_LANE_HEIGHT - bottom_bar_h - 8.0).max(160.0);
     let resolved_heights = state.resolve_track_heights(num_tracks, tracks_viewport_h);
     let content_tracks_h: f32 = resolved_heights.iter().sum();
     let max_vscroll = (content_tracks_h - tracks_viewport_h).max(0.0);
@@ -391,7 +441,7 @@ pub fn draw_timeline(
 
     let minimap_rect = Rect::from_min_size(
         Pos2::new(wave_left, all_tracks_wave_rect.bottom() + 4.0),
-        Vec2::new(wave_w, MINIMAP_HEIGHT),
+        Vec2::new(wave_w, bottom_bar_h),
     );
 
     // Precompute each track's (y_top, y_bottom) with vertical scroll applied
@@ -537,11 +587,45 @@ pub fn draw_timeline(
                     state.reset_track_heights();
                 }
             });
-            ui.label(
-                RichText::new("MARKERS (M / J / K)")
-                    .font(FontId::monospace(9.5))
-                    .color(Color32::from_rgb(215, 165, 70)),
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(
+                    RichText::new("MARKERS (M / J / K)")
+                        .font(FontId::monospace(9.0))
+                        .color(Color32::from_rgb(215, 165, 70)),
+                );
+                if state.selected_clips.len() >= 2 {
+                    let first_gid = project.clip_group_id(
+                        state.selected_clips[0].0,
+                        state.selected_clips[0].1,
+                    );
+                    let all_same_group = first_gid.is_some()
+                        && state
+                            .selected_clips
+                            .iter()
+                            .all(|&(ti, cid)| project.clip_group_id(ti, cid) == first_gid);
+                    if !all_same_group {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!("Grp({})", state.selected_clips.len()))
+                                        .font(FontId::monospace(8.5))
+                                        .color(Color32::BLACK)
+                                        .strong(),
+                                )
+                                .fill(Color32::from_rgb(72, 210, 175))
+                                .small(),
+                            )
+                            .on_hover_text("Group selected clips into a synced Clip Group")
+                            .clicked()
+                        {
+                            actions.push(TimelineAction::GroupSelectedClips(
+                                state.selected_clips.clone(),
+                            ));
+                        }
+                    }
+                }
+            });
         });
     }
 
@@ -800,7 +884,7 @@ pub fn draw_timeline(
         Pos2::new(origin.x, minimap_rect.top()),
         Vec2::new(TRACK_HEADER_WIDTH, minimap_rect.height()),
     );
-    draw_stereo_out_strip(ui, project, stereo_out_rect, &mut actions);
+    draw_stereo_out_strip(ui, project, state, stereo_out_rect, &mut actions);
     draw_project_minimap(
         ui,
         project,
@@ -843,6 +927,7 @@ pub fn draw_timeline(
         state.drag_mode = DragMode::None;
         state.undo_pushed_for_drag = false;
         state.auto_group_drag_orig.clear();
+        state.clip_drag_items.clear();
     }
 
     actions
@@ -1144,8 +1229,42 @@ fn draw_markers_lane(
                 remove_marker = Some(m.id);
                 ui.close_menu();
             }
+            ui.separator();
+            if ui
+                .button(format!("Delete All Markers ({})", project.markers.len()))
+                .clicked()
+            {
+                actions.push(TimelineAction::DeleteAllMarkers);
+                ui.close_menu();
+            }
         });
     }
+
+    if lane_resp.secondary_clicked() {
+        state.context_menu_marker_sample = lane_resp
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            .map(|pos| state.x_to_sample(pos.x, rect.left()));
+    }
+
+    lane_resp.context_menu(|ui| {
+        if let Some(s) = state.context_menu_marker_sample {
+            if ui.button("Add Marker Here").clicked() {
+                actions.push(TimelineAction::AddMarkerAt(s));
+                ui.close_menu();
+            }
+        }
+        if !project.markers.is_empty() {
+            ui.separator();
+            if ui
+                .button(format!("Delete All Markers ({})", project.markers.len()))
+                .clicked()
+            {
+                actions.push(TimelineAction::DeleteAllMarkers);
+                ui.close_menu();
+            }
+        }
+    });
 
     if let Some(id) = remove_marker {
         project.remove_marker_by_id(id);
@@ -1780,7 +1899,7 @@ fn draw_track_header(
                 .min_size(Vec2::new(26.0, 18.0));
 
                 let ms_tip = if tr.input_loopback {
-                    "PC Loopback is Stereo (captures all PC output excluding OBAE)"
+                    "Loopback record (stereo) — captures all system output excluding OBAE"
                 } else {
                     "Toggle Recording Input: Mono (MO) / Stereo (ST)"
                 };
@@ -1792,9 +1911,9 @@ fn draw_track_header(
                     actions.push(TimelineAction::RoutingChanged);
                 }
 
-                // Hardware Input Channel & PC Loopback ComboBox
+                // Hardware Input Channel & Loopback record (stereo) ComboBox
                 let cur_label = if tr.input_loopback {
-                    "PC Loopback".to_string()
+                    "Loopback record".to_string()
                 } else if tr.input_stereo {
                     if hw_ch >= 2 {
                         format_input_stereo_label(input_channel_names, tr.input_channel, false)
@@ -1822,16 +1941,16 @@ fn draw_track_header(
                             }),
                     )
                     .show_ui(ui, |ui| {
-                        // Built-in PC/System Loopback (excludes OBAE's own playback, auto-switches track to Stereo!)
+                        // Built-in System Loopback (excludes OBAE's own playback, auto-switches track to Stereo!)
                         if ui
                             .selectable_label(
                                 tr.input_loopback,
-                                RichText::new("PC Loopback (Stereo)")
+                                RichText::new("Loopback record (stereo)")
                                     .color(Color32::from_rgb(125, 235, 255))
                                     .strong(),
                             )
                             .on_hover_text(
-                                "Record all PC/System output audio WITHOUT OBAE's own playback (auto Stereo)",
+                                "Loopback record (stereo): record all system output audio WITHOUT OBAE's own playback",
                             )
                             .clicked()
                         {
@@ -1889,35 +2008,56 @@ fn draw_track_header(
             });
         }
 
-        // Volume slider (-60 to +12 dB) — ONLY volume control as requested!
+        // Volume slider (-60 to +12 dB) — left double-click reliably resets to 0.0 dB!
         let tr = &mut project.tracks[t_idx];
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("VOL")
-                    .font(FontId::monospace(9.0))
-                    .color(Color32::from_rgb(130, 140, 155)),
-            );
-            let sl = ui.add(
-                egui::Slider::new(&mut tr.volume_db, MIN_DB..=MAX_DB)
-                    .show_value(false)
-                    .step_by(0.5),
-            );
-            if sl.double_clicked() {
-                tr.volume_db = 0.0;
-                actions.push(TimelineAction::GraphChanged);
-            } else if sl.changed() {
-                actions.push(TimelineAction::GraphChanged);
-            }
+            let ptr_dbl = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+            let ptr_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
+            let lbl_resp = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new("VOL")
+                            .font(FontId::monospace(9.0))
+                            .color(Color32::from_rgb(130, 140, 155)),
+                    )
+                    .sense(Sense::click()),
+                )
+                .on_hover_text("Double-click to reset volume to 0.0 dB");
+            let sl = ui
+                .add(
+                    egui::Slider::new(&mut tr.volume_db, MIN_DB..=MAX_DB)
+                        .show_value(false)
+                        .step_by(0.5),
+                )
+                .on_hover_text("Track Volume (double-click to reset to 0.0 dB)");
             let vol_txt = if tr.volume_db <= MIN_DB + 0.5 {
                 "-∞".to_string()
             } else {
                 format!("{:+.1}", tr.volume_db)
             };
-            ui.label(
-                RichText::new(vol_txt)
-                    .font(FontId::monospace(9.5))
-                    .color(Color32::from_rgb(175, 190, 205)),
-            );
+            let val_resp = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(vol_txt)
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(175, 190, 205)),
+                    )
+                    .sense(Sense::click()),
+                )
+                .on_hover_text("Double-click to reset volume to 0.0 dB");
+
+            let sl_rect_dbl = ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+            if sl.double_clicked()
+                || sl_rect_dbl
+                || lbl_resp.double_clicked()
+                || val_resp.double_clicked()
+            {
+                tr.volume_db = 0.0;
+                actions.push(TimelineAction::GraphChanged);
+            } else if sl.changed() {
+                actions.push(TimelineAction::GraphChanged);
+            }
         });
 
         // Row 6: Per-Track Reverb (RVB) & Delay (DLY) buttons right below Volume bar!
@@ -2098,13 +2238,24 @@ fn draw_track_canvas(
                 Pos2::new(cx0, rect.top() + 1.0),
                 Pos2::new(cx1, rect.top() + 16.0),
             );
-            let is_clip_sel = state.selected_clip == Some((t_idx, clip.id));
+            let is_multi_sel = state.selected_clips.contains(&(t_idx, clip.id));
+            let is_clip_sel = state.selected_clip == Some((t_idx, clip.id)) || is_multi_sel;
             let hdr_fill = if is_clip_sel {
                 Color32::from_rgb(48, 104, 182)
             } else {
                 Color32::from_rgb(38, 46, 60)
             };
             p.rect_filled(hdr_rect, Rounding::ZERO, hdr_fill);
+
+            // Colored top stripe for grouped clips
+            if let Some(gid) = clip.group_id {
+                let gcol = clip_group_color(gid);
+                p.rect_filled(
+                    Rect::from_min_size(hdr_rect.min, Vec2::new(hdr_rect.width(), 2.5)),
+                    Rounding::ZERO,
+                    gcol,
+                );
+            }
 
             // Visual grab-bar cue when an active sub-selection cuts inside this clip:
             // clicking or dragging this highlighted header segment immediately slices Left | Mid | Right!
@@ -2140,9 +2291,31 @@ fn draw_track_canvas(
                 }
             }
 
-            if cx1 - cx0 > 24.0 {
+            let mut text_x = cx0 + 5.0;
+            if let Some(gid) = clip.group_id {
+                if cx1 - cx0 > 26.0 {
+                    let gnum = clip_group_display_number(project, gid);
+                    let badge_txt = format!("G{}", gnum);
+                    let badge_w = (badge_txt.len() as f32 * 5.8 + 8.0).max(20.0);
+                    let badge_rect = Rect::from_min_size(
+                        Pos2::new(cx0 + 3.0, hdr_rect.top() + 3.0),
+                        Vec2::new(badge_w, hdr_rect.height() - 5.0),
+                    );
+                    p.rect_filled(badge_rect, Rounding::same(2.0), clip_group_color(gid));
+                    p.text(
+                        badge_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        badge_txt,
+                        FontId::monospace(8.5),
+                        Color32::from_rgb(14, 18, 24),
+                    );
+                    text_x = badge_rect.right() + 4.0;
+                }
+            }
+
+            if cx1 - text_x > 16.0 {
                 p.text(
-                    Pos2::new(cx0 + 5.0, hdr_rect.center().y),
+                    Pos2::new(text_x, hdr_rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     &clip.name,
                     FontId::monospace(9.5),
@@ -2154,15 +2327,27 @@ fn draw_track_canvas(
                 );
             }
 
-            // Crisp clip boundary vertical ticks
-            p.line_segment(
-                [Pos2::new(cx0, rect.top()), Pos2::new(cx0, rect.bottom())],
-                Stroke::new(1.0_f32, Color32::from_rgb(88, 102, 125)),
-            );
-            p.line_segment(
-                [Pos2::new(cx1, rect.top()), Pos2::new(cx1, rect.bottom())],
-                Stroke::new(1.0_f32, Color32::from_rgb(88, 102, 125)),
-            );
+            // Crisp clip boundary vertical ticks & multi-select highlight frame
+            if is_multi_sel {
+                let border_col = clip
+                    .group_id
+                    .map(clip_group_color)
+                    .unwrap_or_else(|| Color32::from_rgb(90, 210, 255));
+                p.rect_stroke(
+                    clip_full_rect.shrink(0.5),
+                    Rounding::ZERO,
+                    Stroke::new(1.5_f32, border_col),
+                );
+            } else {
+                p.line_segment(
+                    [Pos2::new(cx0, rect.top()), Pos2::new(cx0, rect.bottom())],
+                    Stroke::new(1.0_f32, Color32::from_rgb(88, 102, 125)),
+                );
+                p.line_segment(
+                    [Pos2::new(cx1, rect.top()), Pos2::new(cx1, rect.bottom())],
+                    Stroke::new(1.0_f32, Color32::from_rgb(88, 102, 125)),
+                );
+            }
 
             // Render monochrome waveform inside [cx0..cx1]
             let vzoom = state.vertical_zoom;
@@ -3018,6 +3203,57 @@ fn draw_track_canvas(
             } else if press_fade_hit.is_some() {
                 // Clicking a clip fade handle or curve focuses track without moving Playhead/Selection!
                 project.focused_track = t_idx;
+            } else if mods.alt {
+                // Alt (PC) / Option (Mac) + Click on any clip toggles multi-clip selection across tracks for Clip Groups!
+                state.selected_auto_points = None;
+                if let Some((clip_id, _, _, cs, ce)) = clip_header_rects
+                    .iter()
+                    .find(|(_, hdr, full, _, _)| hdr.contains(pos) || full.contains(pos))
+                {
+                    let key = (t_idx, *clip_id);
+                    // Seed with previously selected single clip if starting a multi-selection
+                    if state.selected_clips.is_empty() {
+                        if let Some(prev) = state.selected_clip {
+                            if prev != key {
+                                state.selected_clips.push(prev);
+                            }
+                        }
+                    }
+                    if let Some(gid) = project.clip_group_id(t_idx, *clip_id) {
+                        let members = project.clips_in_group(gid);
+                        let all_present = members.iter().all(|m| state.selected_clips.contains(m));
+                        if all_present {
+                            state.selected_clips.retain(|x| !members.contains(x));
+                        } else {
+                            for m in members {
+                                if !state.selected_clips.contains(&m) {
+                                    state.selected_clips.push(m);
+                                }
+                            }
+                        }
+                    } else if let Some(pidx) = state.selected_clips.iter().position(|&x| x == key) {
+                        state.selected_clips.remove(pidx);
+                    } else {
+                        state.selected_clips.push(key);
+                    }
+                    state.selected_clip = Some(key);
+                    project.focused_track = t_idx;
+                    if !project.is_track_selected(t_idx) {
+                        project.selected_tracks.push(t_idx);
+                    }
+                    if state.selected_clips.len() == 1 {
+                        project.sel_start = *cs;
+                        project.sel_end = *ce;
+                    }
+                } else {
+                    // Alt/Option+Click on empty area selects clip under cursor if any
+                    project.select_only_track(t_idx);
+                    let s = state.x_to_sample(pos.x, rect.left());
+                    if !is_recording {
+                        project.playhead = s;
+                        project.select_current_clip();
+                    }
+                }
             } else if let Some((clip_id, _, _, cs, ce)) = clip_header_rects
                 .iter()
                 .find(|(_, hdr, _, _, _)| hdr.contains(pos))
@@ -3041,6 +3277,7 @@ fn draw_track_canvas(
                 project.select_only_track(t_idx);
                 if let Some((mid_id, ms, me)) = split_res {
                     state.selected_clip = Some((t_idx, mid_id));
+                    state.selected_clips.clear();
                     project.sel_start = ms;
                     project.sel_end = me;
                     if !is_recording {
@@ -3049,8 +3286,13 @@ fn draw_track_canvas(
                     }
                     actions.push(TimelineAction::GraphChanged);
                 } else {
-                    // Normal clip header click selects that exact clip
+                    // Normal clip header click selects that exact clip (and all members if it's in a Clip Group!)
                     state.selected_clip = Some((t_idx, *clip_id));
+                    if let Some(gid) = project.clip_group_id(t_idx, *clip_id) {
+                        state.selected_clips = project.clips_in_group(gid);
+                    } else {
+                        state.selected_clips.clear();
+                    }
                     project.sel_start = *cs;
                     project.sel_end = *ce;
                     if !is_recording {
@@ -3058,32 +3300,17 @@ fn draw_track_canvas(
                         actions.push(TimelineAction::Seek(*cs));
                     }
                 }
-            } else if mods.alt {
-                // Alt+Click on clip selects that clip (QEP shortcut!)
-                state.selected_auto_points = None;
-                project.select_only_track(t_idx);
-                let s = state.x_to_sample(pos.x, rect.left());
-                if !is_recording {
-                    project.playhead = s;
-                    project.select_current_clip();
-                } else if let Some(c) = project.tracks[t_idx]
-                    .clips
-                    .iter()
-                    .find(|c| s >= c.timeline_start && s <= c.timeline_end())
-                {
-                    project.sel_start = c.timeline_start;
-                    project.sel_end = c.timeline_end();
-                }
             } else if mods.shift {
                 // Shift+Click extends multi-track selection range to this track
                 state.selected_auto_points = None;
                 project.select_track_range(project.focused_track, t_idx);
             } else {
-                // Plain click away from dots focuses track, clears auto-point selection,
+                // Plain click away from dots focuses track, clears auto-point & multi-clip selection,
                 // and moves Playhead (except while recording, so live recording never desyncs!)
                 state.selected_auto_points = None;
                 project.select_only_track(t_idx);
                 state.selected_clip = None;
+                state.selected_clips.clear();
                 if !is_recording {
                     let s = state.x_to_sample(pos.x, rect.left());
                     project.playhead = s;
@@ -3200,51 +3427,133 @@ fn draw_track_canvas(
                     hdr.contains(pos) || ((mods.shift || mods.alt) && full.contains(pos))
                 })
             {
-                // Dragging the top header bar INSIDE an active sub-selection immediately slices
-                // Left | Mid | Right and starts moving ONLY the newly isolated middle clip!
                 let grab_s = state.x_to_sample(pos.x, rect.left()) as i64;
                 let clicked_hdr = hdr.contains(pos);
-                let split_res = if clicked_hdr && is_selected {
-                    project.selection_range().and_then(|(sel_s, sel_e)| {
-                        let gs = grab_s.max(0) as u64;
-                        if gs >= sel_s && gs <= sel_e {
-                            project.split_clip_by_selection(t_idx, *clip_id, sel_s, sel_e)
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    None
-                };
 
-                project.select_only_track(t_idx);
-                if let Some((mid_id, ms, me)) = split_res {
-                    state.undo_pushed_for_drag = true; // split + move share 1 Undo step
-                    state.selected_clip = Some((t_idx, mid_id));
-                    project.sel_start = ms;
-                    project.sel_end = me;
-                    state.drag_mode = DragMode::MoveClip {
-                        from_track: t_idx,
-                        clip_id: mid_id,
-                        grab_offset_samples: grab_s - ms as i64,
-                        sync_selection: true,
+                if mods.alt {
+                    // Alt (PC) / Option (Mac) + Drag: duplicate clip (or its Clip Group / multi-selection)
+                    // and immediately drag the duplicate(s) wherever the user drops them!
+                    let clip_gid = project.clip_group_id(t_idx, *clip_id);
+                    let (targets, preserve_group) = if let Some(gid) = clip_gid {
+                        (project.clips_in_group(gid), true)
+                    } else if state.selected_clips.len() > 1
+                        && state.selected_clips.contains(&(t_idx, *clip_id))
+                    {
+                        (state.selected_clips.clone(), false)
+                    } else {
+                        (vec![(t_idx, *clip_id)], false)
                     };
-                    actions.push(TimelineAction::GraphChanged);
+
+                    project.push_undo();
+                    state.undo_pushed_for_drag = true;
+                    let duped = project.duplicate_clips_in_place_no_undo(&targets, preserve_group);
+                    if !duped.is_empty() {
+                        let primary_idx = targets
+                            .iter()
+                            .position(|&x| x == (t_idx, *clip_id))
+                            .unwrap_or(0);
+                        let primary_new_id = duped[primary_idx].1;
+                        state.clip_drag_items = duped
+                            .iter()
+                            .map(|&(ti, new_id, st)| (new_id, ti, ti, st))
+                            .collect();
+                        state.selected_clip = Some((t_idx, primary_new_id));
+                        if duped.len() > 1 {
+                            state.selected_clips =
+                                duped.iter().map(|&(ti, new_id, _)| (ti, new_id)).collect();
+                        } else {
+                            state.selected_clips.clear();
+                        }
+                        project.select_only_track(t_idx);
+                        state.drag_mode = DragMode::MoveClips {
+                            origin_track: t_idx,
+                            anchor_track: t_idx,
+                            anchor_sample: grab_s,
+                            primary_clip_id: primary_new_id,
+                            sync_selection: false,
+                            is_duplicate_drag: true,
+                        };
+                        actions.push(TimelineAction::GraphChanged);
+                    }
                 } else {
-                    // Normal clip drag: keep selection synced if dragging an already-selected clip
-                    let matches_sel = project.selection_range() == Some((*clip_start, *clip_end));
-                    state.selected_clip = Some((t_idx, *clip_id));
-                    state.drag_mode = DragMode::MoveClip {
-                        from_track: t_idx,
-                        clip_id: *clip_id,
-                        grab_offset_samples: grab_s - *clip_start as i64,
-                        sync_selection: matches_sel,
+                    // Dragging the top header bar INSIDE an active sub-selection immediately slices
+                    // Left | Mid | Right and starts moving ONLY the newly isolated middle clip!
+                    let split_res = if clicked_hdr && is_selected {
+                        project.selection_range().and_then(|(sel_s, sel_e)| {
+                            let gs = grab_s.max(0) as u64;
+                            if gs >= sel_s && gs <= sel_e {
+                                project.split_clip_by_selection(t_idx, *clip_id, sel_s, sel_e)
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        None
                     };
+
+                    project.select_only_track(t_idx);
+                    if let Some((mid_id, ms, me)) = split_res {
+                        state.undo_pushed_for_drag = true; // split + move share 1 Undo step
+                        state.selected_clip = Some((t_idx, mid_id));
+                        state.selected_clips.clear();
+                        project.sel_start = ms;
+                        project.sel_end = me;
+                        state.clip_drag_items = vec![(mid_id, t_idx, t_idx, ms)];
+                        state.drag_mode = DragMode::MoveClips {
+                            origin_track: t_idx,
+                            anchor_track: t_idx,
+                            anchor_sample: grab_s,
+                            primary_clip_id: mid_id,
+                            sync_selection: true,
+                            is_duplicate_drag: false,
+                        };
+                        actions.push(TimelineAction::GraphChanged);
+                    } else {
+                        // Normal clip drag: if clip belongs to a Clip Group (or Alt multi-selection), move ALL together!
+                        let clip_gid = project.clip_group_id(t_idx, *clip_id);
+                        let targets: Vec<(usize, u64)> = if let Some(gid) = clip_gid {
+                            let members = project.clips_in_group(gid);
+                            state.selected_clips = members.clone();
+                            members
+                        } else if state.selected_clips.len() > 1
+                            && state.selected_clips.contains(&(t_idx, *clip_id))
+                        {
+                            state.selected_clips.clone()
+                        } else {
+                            state.selected_clips.clear();
+                            vec![(t_idx, *clip_id)]
+                        };
+
+                        state.clip_drag_items = targets
+                            .iter()
+                            .filter_map(|&(ti, cid)| {
+                                project.tracks.get(ti).and_then(|tr| {
+                                    tr.clips
+                                        .iter()
+                                        .find(|c| c.id == cid)
+                                        .map(|c| (cid, ti, ti, c.timeline_start))
+                                })
+                            })
+                            .collect();
+
+                        let matches_sel = state.clip_drag_items.len() == 1
+                            && project.selection_range() == Some((*clip_start, *clip_end));
+                        state.selected_clip = Some((t_idx, *clip_id));
+                        state.drag_mode = DragMode::MoveClips {
+                            origin_track: t_idx,
+                            anchor_track: t_idx,
+                            anchor_sample: grab_s,
+                            primary_clip_id: *clip_id,
+                            sync_selection: matches_sel,
+                            is_duplicate_drag: false,
+                        };
+                    }
                 }
             } else {
                 // Dragging across 1 track selects 1 track; dragging vertically across tracks selects all spanned tracks!
                 project.select_only_track(t_idx);
                 state.selected_clip = None;
+                state.selected_clips.clear();
                 let s = state.x_to_sample(pos.x, rect.left());
                 project.sel_start = s;
                 project.sel_end = s;
@@ -3276,6 +3585,7 @@ fn draw_track_canvas(
                         // Snap to exact 0 if dragged within 3px of clip start
                         let snap_zero = (3.0 * state.samples_per_px) as u64;
                         c.fade_in_samples = if new_in <= snap_zero { 0 } else { new_in };
+                        c.auto_fade_in = false;
                     }
                     actions.push(TimelineAction::GraphChanged);
                 }
@@ -3292,6 +3602,7 @@ fn draw_track_canvas(
                         let new_out = end_s.saturating_sub(cur_s).min(max_out);
                         let snap_zero = (3.0 * state.samples_per_px) as u64;
                         c.fade_out_samples = if new_out <= snap_zero { 0 } else { new_out };
+                        c.auto_fade_out = false;
                     }
                     actions.push(TimelineAction::GraphChanged);
                 }
@@ -3400,11 +3711,39 @@ fn draw_track_canvas(
                     }
                     let cur_s = state.x_to_sample(pos.x, rect.left()) as i64;
                     let cur_db = y_to_db(pos.y, rect);
-                    let delta_s = cur_s - anchor_sample;
+                    let raw_delta_s = cur_s - anchor_sample;
                     let delta_db = cur_db - anchor_db;
 
+                    // Clamp group horizontal movement so no selected point crosses any adjacent unselected point!
+                    let pts = &mut project.tracks[t_idx].automation.points;
+                    let selected_idxs: Vec<usize> =
+                        state.auto_group_drag_orig.iter().map(|&(i, _, _)| i).collect();
+                    let mut min_delta_s = i64::MIN / 2;
+                    let mut max_delta_s = i64::MAX / 2;
+                    for &(orig_idx, orig_s, _) in &state.auto_group_drag_orig {
+                        if orig_idx == 0 {
+                            min_delta_s = min_delta_s.max(-(orig_s as i64));
+                        } else if !selected_idxs.contains(&(orig_idx - 1)) {
+                            if let Some(prev) = pts.get(orig_idx - 1) {
+                                let bound = prev.sample.saturating_add(1) as i64 - orig_s as i64;
+                                min_delta_s = min_delta_s.max(bound);
+                            }
+                        }
+                        if orig_idx + 1 < pts.len() && !selected_idxs.contains(&(orig_idx + 1)) {
+                            if let Some(next) = pts.get(orig_idx + 1) {
+                                let bound = next.sample.saturating_sub(1) as i64 - orig_s as i64;
+                                max_delta_s = max_delta_s.min(bound);
+                            }
+                        }
+                    }
+                    let delta_s = if min_delta_s <= max_delta_s {
+                        raw_delta_s.clamp(min_delta_s, max_delta_s)
+                    } else {
+                        0
+                    };
+
                     for &(orig_idx, orig_s, orig_db) in &state.auto_group_drag_orig {
-                        if let Some(ap) = project.tracks[t_idx].automation.points.get_mut(orig_idx) {
+                        if let Some(ap) = pts.get_mut(orig_idx) {
                             ap.sample = (orig_s as i64 + delta_s).max(0) as u64;
                             ap.db = (orig_db + delta_db).clamp(MIN_DB, MAX_DB);
                         }
@@ -3417,25 +3756,29 @@ fn draw_track_canvas(
                         project.push_undo();
                         state.undo_pushed_for_drag = true;
                     }
-                    let new_s = state.x_to_sample(pos.x, rect.left());
-                    let new_db = y_to_db(pos.y, rect);
-                    if let Some(ap) = project.tracks[t_idx].automation.points.get_mut(point_idx) {
-                        ap.sample = new_s;
-                        ap.db = new_db;
-                    }
-                    project.tracks[t_idx].automation.sort_dedup();
-                    // Re-locate moved index after sort
-                    if let Some(new_idx) = project.tracks[t_idx]
-                        .automation
-                        .points
-                        .iter()
-                        .position(|p| p.sample == new_s && (p.db - new_db).abs() < 0.01)
-                    {
-                        state.drag_mode = DragMode::MoveAutoPoint {
-                            track: t_idx,
-                            point_idx: new_idx,
+                    let pts = &mut project.tracks[t_idx].automation.points;
+                    if point_idx < pts.len() {
+                        // Clamp horizontally strictly between previous & next automation dots so dots never cross!
+                        let min_s = if point_idx > 0 {
+                            pts[point_idx - 1].sample.saturating_add(1)
+                        } else {
+                            0
                         };
-                        state.selected_auto_points = Some((t_idx, vec![new_idx]));
+                        let max_s = if point_idx + 1 < pts.len() {
+                            pts[point_idx + 1].sample.saturating_sub(1)
+                        } else {
+                            u64::MAX
+                        };
+                        let raw_s = state.x_to_sample(pos.x, rect.left());
+                        let new_s = if min_s <= max_s {
+                            raw_s.clamp(min_s, max_s)
+                        } else {
+                            pts[point_idx].sample
+                        };
+                        let new_db = y_to_db(pos.y, rect);
+                        pts[point_idx].sample = new_s;
+                        pts[point_idx].db = new_db;
+                        state.selected_auto_points = Some((t_idx, vec![point_idx]));
                     }
                     actions.push(TimelineAction::GraphChanged);
                 }
@@ -3458,52 +3801,110 @@ fn draw_track_canvas(
                         actions.push(TimelineAction::GraphChanged);
                     }
                 }
-                DragMode::MoveClip {
-                    from_track,
-                    clip_id,
-                    grab_offset_samples,
+                DragMode::MoveClips {
+                    origin_track,
+                    anchor_track,
+                    anchor_sample,
+                    primary_clip_id,
                     sync_selection,
-                } if from_track == t_idx => {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    is_duplicate_drag,
+                } if origin_track == t_idx => {
+                    ui.ctx().set_cursor_icon(if is_duplicate_drag {
+                        egui::CursorIcon::Copy
+                    } else {
+                        egui::CursorIcon::Grabbing
+                    });
                     if !state.undo_pushed_for_drag {
                         project.push_undo();
                         state.undo_pushed_for_drag = true;
                     }
-                    let raw_s = state.x_to_sample(pos.x, rect.left()) as i64 - grab_offset_samples;
-                    let new_start = raw_s.max(0) as u64;
-                    let mut to_track = from_track;
-                    for (idx, &(y0, y1)) in track_y_bounds.iter().enumerate() {
-                        if pos.y >= y0 && pos.y < y1 {
-                            to_track = idx;
-                            break;
+
+                    let cur_s = state.x_to_sample(pos.x, rect.left()) as i64;
+                    let raw_delta_s = cur_s - anchor_sample;
+                    let min_orig_start = state
+                        .clip_drag_items
+                        .iter()
+                        .map(|&(_, _, _, st)| st)
+                        .min()
+                        .unwrap_or(0) as i64;
+                    let delta_s = raw_delta_s.max(-min_orig_start);
+
+                    let hover_track = if let Some(first) = track_y_bounds.first() {
+                        if pos.y < first.0 {
+                            0
+                        } else if pos.y >= track_y_bounds.last().unwrap().1 {
+                            track_y_bounds.len() - 1
+                        } else {
+                            track_y_bounds
+                                .iter()
+                                .position(|&(y0, y1)| pos.y >= y0 && pos.y < y1)
+                                .unwrap_or(anchor_track)
                         }
-                    }
-                    project.move_clip_no_undo(from_track, clip_id, to_track, new_start);
-                    let active_track = if to_track != from_track && !project.tracks[from_track].sync {
-                        to_track
                     } else {
-                        from_track
+                        anchor_track
                     };
-                    if sync_selection {
-                        if let Some(moved) = project.tracks[active_track]
-                            .clips
-                            .iter()
-                            .find(|c| c.id == clip_id)
-                        {
-                            project.sel_start = moved.timeline_start;
-                            project.sel_end = moved.timeline_end();
+
+                    if state.clip_drag_items.len() == 1 {
+                        let (cid, _orig_t, cur_t, orig_s) = state.clip_drag_items[0];
+                        let new_start = (orig_s as i64 + delta_s).max(0) as u64;
+                        let to_track = hover_track;
+                        project.move_clip_no_undo(cur_t, cid, to_track, new_start);
+                        let active_track =
+                            if to_track != cur_t && !project.tracks[cur_t].sync {
+                                to_track
+                            } else {
+                                cur_t
+                            };
+                        state.clip_drag_items[0].2 = active_track;
+                        state.selected_clip = Some((active_track, cid));
+                        if sync_selection {
+                            if let Some(moved) = project.tracks[active_track]
+                                .clips
+                                .iter()
+                                .find(|c| c.id == cid)
+                            {
+                                project.sel_start = moved.timeline_start;
+                                project.sel_end = moved.timeline_end();
+                            }
                         }
-                    }
-                    // Keep selection & clip highlight synced if clip moved tracks
-                    if active_track != from_track {
-                        state.drag_mode = DragMode::MoveClip {
-                            from_track: active_track,
-                            clip_id,
-                            grab_offset_samples,
-                            sync_selection,
-                        };
-                        state.selected_clip = Some((active_track, clip_id));
-                        project.select_only_track(active_track);
+                        if active_track != cur_t {
+                            project.select_only_track(active_track);
+                        }
+                    } else if state.clip_drag_items.len() > 1 {
+                        let raw_delta_t = hover_track as isize - anchor_track as isize;
+                        let min_orig_t = state
+                            .clip_drag_items
+                            .iter()
+                            .map(|&(_, ot, _, _)| ot)
+                            .min()
+                            .unwrap_or(0) as isize;
+                        let max_orig_t = state
+                            .clip_drag_items
+                            .iter()
+                            .map(|&(_, ot, _, _)| ot)
+                            .max()
+                            .unwrap_or(0) as isize;
+                        let max_t = project.tracks.len().saturating_sub(1) as isize;
+                        let delta_t = raw_delta_t.clamp(-min_orig_t, max_t - max_orig_t);
+
+                        project.move_clip_group_no_undo(
+                            &mut state.clip_drag_items,
+                            delta_s,
+                            delta_t,
+                        );
+                        state.selected_clips = state
+                            .clip_drag_items
+                            .iter()
+                            .map(|&(cid, _, ct, _)| (ct, cid))
+                            .collect();
+                        if let Some(&(_, _, ct, _)) = state
+                            .clip_drag_items
+                            .iter()
+                            .find(|&&(cid, _, _, _)| cid == primary_clip_id)
+                        {
+                            state.selected_clip = Some((ct, primary_clip_id));
+                            project.focused_track = ct;
+                        }
                     }
                     actions.push(TimelineAction::GraphChanged);
                 }
@@ -3512,16 +3913,25 @@ fn draw_track_canvas(
         }
     }
 
-    // Right-click Context Menu (Clip actions if over any clip + Insert Silence presets + OBAE edits!)
-    let hovered_clip_for_menu = pointer_pos.and_then(|pos| {
-        clip_header_rects
-            .iter()
-            .find(|(_, hdr, full, _, _)| hdr.contains(pos) || full.contains(pos))
-            .map(|&(id, _, _, cs, ce)| (id, cs, ce))
-    });
-    let hovered_clip_header_only = pointer_pos
-        .map(|pos| clip_header_rects.iter().any(|(_, hdr, _, _, _)| hdr.contains(pos)))
-        .unwrap_or(false);
+    // Right-click Context Menu (lock target clip at the exact moment of right-click so hovering
+    // across the track/menu never switches or clears the selected clip actions!)
+    if resp.secondary_clicked() {
+        let click_pos = resp.interact_pointer_pos().or(pointer_pos);
+        let hit = click_pos.and_then(|pos| {
+            clip_header_rects
+                .iter()
+                .find(|(_, hdr, full, _, _)| hdr.contains(pos) || full.contains(pos))
+                .map(|&(id, hdr, _, cs, ce)| (id, cs, ce, hdr.contains(pos)))
+        });
+        state.context_menu_clip = hit.map(|(id, _, _, _)| (t_idx, id));
+        if let Some((cid, cs, ce, hdr_only)) = hit {
+            if hdr_only {
+                project.sel_start = cs;
+                project.sel_end = ce;
+                state.selected_clip = Some((t_idx, cid));
+            }
+        }
+    }
 
     resp.context_menu(|ui| {
         // Preserve multi-track selection if right-clicking inside an already selected track!
@@ -3544,19 +3954,106 @@ fn draw_track_canvas(
             }
         }
 
-        if let Some((cid, cs, ce)) = hovered_clip_for_menu {
-            if hovered_clip_header_only {
-                project.sel_start = cs;
-                project.sel_end = ce;
-                state.selected_clip = Some((t_idx, cid));
+        let locked_clip_id = state.context_menu_clip.and_then(|(mt, cid)| {
+            if mt == t_idx && project.tracks[t_idx].clips.iter().any(|c| c.id == cid) {
+                Some(cid)
+            } else {
+                None
             }
+        });
 
+        if let Some(cid) = locked_clip_id {
+
+            let clip_gid = project.clip_group_id(t_idx, cid);
+            let hdr_label = if let Some(gid) = clip_gid {
+                let gnum = clip_group_display_number(project, gid);
+                let cnt = project.clips_in_group(gid).len();
+                format!("Clip Actions  [Group G{} • {} clips]", gnum, cnt)
+            } else {
+                "Clip Actions".to_string()
+            };
             ui.label(
-                RichText::new("Clip Actions")
+                RichText::new(hdr_label)
                     .size(11.0)
-                    .color(Color32::from_rgb(130, 195, 255))
+                    .color(
+                        clip_gid
+                            .map(clip_group_color)
+                            .unwrap_or_else(|| Color32::from_rgb(130, 195, 255)),
+                    )
                     .strong(),
             );
+
+            // Clip Group controls
+            if state.selected_clips.len() >= 2 {
+                let first_gid = project
+                    .clip_group_id(state.selected_clips[0].0, state.selected_clips[0].1);
+                let all_same_group = first_gid.is_some()
+                    && state
+                        .selected_clips
+                        .iter()
+                        .all(|&(ti, c)| project.clip_group_id(ti, c) == first_gid);
+                if !all_same_group {
+                    if ui
+                        .button(format!(
+                            "Group {} Selected Clips",
+                            state.selected_clips.len()
+                        ))
+                        .clicked()
+                    {
+                        actions.push(TimelineAction::GroupSelectedClips(
+                            state.selected_clips.clone(),
+                        ));
+                        ui.close_menu();
+                    }
+                }
+            }
+            if let Some(gid) = clip_gid {
+                let gnum = clip_group_display_number(project, gid);
+                let cnt = project.clips_in_group(gid).len();
+                if ui.button("Remove from Clip Group").clicked() {
+                    actions.push(TimelineAction::RemoveFromClipGroup {
+                        track_idx: t_idx,
+                        clip_id: cid,
+                    });
+                    ui.close_menu();
+                }
+                if ui.button(format!("Ungroup All (G{})", gnum)).clicked() {
+                    actions.push(TimelineAction::UngroupClipGroup(gid));
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!("Delete Clip Group ({} clips)", cnt))
+                    .clicked()
+                {
+                    actions.push(TimelineAction::DeleteClipOrGroup {
+                        track_idx: t_idx,
+                        clip_id: cid,
+                    });
+                    ui.close_menu();
+                }
+            } else if state.selected_clips.len() >= 2
+                && state.selected_clips.contains(&(t_idx, cid))
+            {
+                if ui
+                    .button(format!(
+                        "Delete {} Selected Clips",
+                        state.selected_clips.len()
+                    ))
+                    .clicked()
+                {
+                    actions.push(TimelineAction::DeleteSelectedClips(
+                        state.selected_clips.clone(),
+                    ));
+                    ui.close_menu();
+                }
+            } else if ui.button("Delete Clip").clicked() {
+                actions.push(TimelineAction::DeleteClipOrGroup {
+                    track_idx: t_idx,
+                    clip_id: cid,
+                });
+                ui.close_menu();
+            }
+
             ui.menu_button("Make Clip Mono From ▸", |ui| {
                 for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                     if ui.button(src.label()).clicked() {
@@ -3569,7 +4066,7 @@ fn draw_track_canvas(
                     }
                 }
             });
-            if ui.button("Duplicate Clip").clicked() {
+            if ui.button("Duplicate Clip (⌥/Alt+Drag)").clicked() {
                 actions.push(TimelineAction::DuplicateClip {
                     track_idx: t_idx,
                     clip_id: cid,
@@ -3716,9 +4213,39 @@ fn draw_track_canvas(
     });
 }
 
+fn clip_group_color(gid: u64) -> Color32 {
+    const PALETTE: [Color32; 8] = [
+        Color32::from_rgb(72, 214, 178),  // Mint
+        Color32::from_rgb(245, 180, 62),  // Amber
+        Color32::from_rgb(218, 128, 255), // Orchid
+        Color32::from_rgb(78, 196, 255),  // Sky
+        Color32::from_rgb(255, 118, 130), // Coral
+        Color32::from_rgb(162, 224, 78),  // Lime
+        Color32::from_rgb(255, 152, 82),  // Tangerine
+        Color32::from_rgb(142, 168, 255), // Periwinkle
+    ];
+    PALETTE[(gid as usize) % PALETTE.len()]
+}
+
+fn clip_group_display_number(project: &Project, gid: u64) -> usize {
+    let mut ids: Vec<u64> = Vec::new();
+    for tr in &project.tracks {
+        for c in &tr.clips {
+            if let Some(g) = c.group_id {
+                if !ids.contains(&g) {
+                    ids.push(g);
+                }
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.iter().position(|&x| x == gid).map(|i| i + 1).unwrap_or(1)
+}
+
 fn draw_stereo_out_strip(
     ui: &mut Ui,
     project: &mut Project,
+    state: &mut TimelineState,
     rect: Rect,
     actions: &mut Vec<TimelineAction>,
 ) {
@@ -3736,27 +4263,69 @@ fn draw_stereo_out_strip(
         Color32::from_rgb(245, 168, 45),
     );
 
-    let inner = rect.shrink2(Vec2::new(7.0, 3.0));
+    let minimized = state.stereo_out_minimized;
+    let inner = rect.shrink2(Vec2::new(6.0, if minimized { 2.0 } else { 3.0 }));
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     child_ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        // Row 1: STEREO OUT label + EQ, CMP, LIM buttons
+        // Row 1: Minimize/Maximize toggle + STEREO OUT label + EQ, CMP, LIM (+ dB readout when minimized)
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = 2.5;
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(if minimized { "▸" } else { "▾" })
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(230, 236, 246)),
+                    )
+                    .fill(Color32::from_rgb(42, 49, 62))
+                    .min_size(Vec2::new(15.0, 16.0)),
+                )
+                .on_hover_text(if minimized {
+                    "Expand STEREO OUT strip"
+                } else {
+                    "Minimize STEREO OUT to single row"
+                })
+                .clicked()
+            {
+                state.stereo_out_minimized = !state.stereo_out_minimized;
+            }
             ui.label(
-                RichText::new("STEREO OUT")
-                    .font(FontId::monospace(9.5))
+                RichText::new(if minimized { "ST OUT" } else { "STEREO OUT" })
+                    .font(FontId::monospace(if minimized { 8.5 } else { 9.5 }))
                     .color(Color32::from_rgb(248, 205, 110))
                     .strong(),
             );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.5;
+                ui.spacing_mut().item_spacing.x = 2.0;
+
+                if minimized {
+                    let vol_txt = if project.master.volume_db <= MIN_DB + 0.5 {
+                        "-∞".to_string()
+                    } else {
+                        format!("{:+.1}", project.master.volume_db)
+                    };
+                    let val_r = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(vol_txt)
+                                    .font(FontId::monospace(8.5))
+                                    .color(Color32::from_rgb(200, 212, 228)),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Master Out dB (double-click to reset to 0.0 dB)");
+                    if val_r.double_clicked() {
+                        project.master.volume_db = 0.0;
+                        actions.push(TimelineAction::GraphChanged);
+                    }
+                }
 
                 let lim_on = project.master.limiter.is_active();
                 let lim_btn = egui::Button::new(
                     RichText::new("LIM")
-                        .font(FontId::monospace(8.5))
+                        .font(FontId::monospace(8.0))
                         .color(if lim_on {
                             Color32::WHITE
                         } else {
@@ -3769,7 +4338,7 @@ fn draw_stereo_out_strip(
                 } else {
                     Color32::from_rgb(34, 38, 46)
                 })
-                .min_size(Vec2::new(28.0, 17.0));
+                .min_size(Vec2::new(24.0, 16.0));
                 if ui
                     .add(lim_btn)
                     .on_hover_text("Stereo Out Broadcast Brickwall Limiter (Drive / Ceiling / Release)")
@@ -3781,7 +4350,7 @@ fn draw_stereo_out_strip(
                 let comp_on = project.master.comp.is_active();
                 let cmp_btn = egui::Button::new(
                     RichText::new("CMP")
-                        .font(FontId::monospace(8.5))
+                        .font(FontId::monospace(8.0))
                         .color(if comp_on {
                             Color32::BLACK
                         } else {
@@ -3794,7 +4363,7 @@ fn draw_stereo_out_strip(
                 } else {
                     Color32::from_rgb(34, 38, 46)
                 })
-                .min_size(Vec2::new(28.0, 17.0));
+                .min_size(Vec2::new(24.0, 16.0));
                 if ui
                     .add(cmp_btn)
                     .on_hover_text("Stereo Out 1:2.4 One-Knob Compressor")
@@ -3806,7 +4375,7 @@ fn draw_stereo_out_strip(
                 let eq_on = project.master.eq.is_active();
                 let eq_btn = egui::Button::new(
                     RichText::new("EQ")
-                        .font(FontId::monospace(8.5))
+                        .font(FontId::monospace(8.0))
                         .color(if eq_on {
                             Color32::BLACK
                         } else {
@@ -3819,7 +4388,7 @@ fn draw_stereo_out_strip(
                 } else {
                     Color32::from_rgb(34, 38, 46)
                 })
-                .min_size(Vec2::new(23.0, 17.0));
+                .min_size(Vec2::new(21.0, 16.0));
                 if ui
                     .add(eq_btn)
                     .on_hover_text("Stereo Out 3-Band Broadcast EQ")
@@ -3830,36 +4399,62 @@ fn draw_stereo_out_strip(
             });
         });
 
-        // Row 2: Master Volume slider (-60 .. +12 dB, double-click resets to 0.0 dB)
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(
-                RichText::new("OUT")
-                    .font(FontId::monospace(8.5))
-                    .color(Color32::from_rgb(145, 158, 176)),
-            );
-            let sl = ui.add(
-                egui::Slider::new(&mut project.master.volume_db, MIN_DB..=MAX_DB)
-                    .show_value(false)
-                    .step_by(0.5),
-            );
-            if sl.double_clicked() {
-                project.master.volume_db = 0.0;
-                actions.push(TimelineAction::GraphChanged);
-            } else if sl.changed() {
-                actions.push(TimelineAction::GraphChanged);
-            }
-            let vol_txt = if project.master.volume_db <= MIN_DB + 0.5 {
-                "-∞".to_string()
-            } else {
-                format!("{:+.1}", project.master.volume_db)
-            };
-            ui.label(
-                RichText::new(vol_txt)
-                    .font(FontId::monospace(9.0))
-                    .color(Color32::from_rgb(200, 212, 228)),
-            );
-        });
+        // Row 2 (only when expanded): Master Volume slider (-60 .. +12 dB, double-click resets to 0.0 dB)
+        if !minimized {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let ptr_dbl =
+                    ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+                let ptr_pos =
+                    ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
+                let lbl_resp = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new("OUT")
+                                .font(FontId::monospace(8.5))
+                                .color(Color32::from_rgb(145, 158, 176)),
+                        )
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_text("Double-click to reset Stereo Out volume to 0.0 dB");
+                let sl = ui
+                    .add(
+                        egui::Slider::new(&mut project.master.volume_db, MIN_DB..=MAX_DB)
+                            .show_value(false)
+                            .step_by(0.5),
+                    )
+                    .on_hover_text("Master Volume (double-click to reset to 0.0 dB)");
+                let vol_txt = if project.master.volume_db <= MIN_DB + 0.5 {
+                    "-∞".to_string()
+                } else {
+                    format!("{:+.1}", project.master.volume_db)
+                };
+                let val_resp = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(vol_txt)
+                                .font(FontId::monospace(9.0))
+                                .color(Color32::from_rgb(200, 212, 228)),
+                        )
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_text("Double-click to reset Stereo Out volume to 0.0 dB");
+
+                let sl_rect_dbl =
+                    ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+                if sl.double_clicked()
+                    || sl_rect_dbl
+                    || lbl_resp.double_clicked()
+                    || val_resp.double_clicked()
+                {
+                    project.master.volume_db = 0.0;
+                    actions.push(TimelineAction::GraphChanged);
+                } else if sl.changed() {
+                    actions.push(TimelineAction::GraphChanged);
+                }
+            });
+        }
     });
 }
 

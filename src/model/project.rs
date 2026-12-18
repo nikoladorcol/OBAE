@@ -70,6 +70,8 @@ pub struct Project {
     // Broadcast settings
     pub audition_secs: f32,
     pub micro_crossfade_ms: f32,
+    /// When true, overlapping clips on the same track automatically crossfade across the exact overlap length.
+    pub auto_overlap_xfade: bool,
     pub loop_enabled: bool,
     pub snap_enabled: bool,
     pub record_mode: RecordMode,
@@ -107,6 +109,7 @@ impl Project {
             sel_end: 0,
             audition_secs: 2.0,
             micro_crossfade_ms: 8.0,
+            auto_overlap_xfade: true,
             loop_enabled: false,
             snap_enabled: false,
             record_mode: RecordMode::Overwrite,
@@ -544,8 +547,12 @@ impl Project {
             fade_out_samples: 0,
             fade_in_curve: 0.0,
             fade_out_curve: 0.0,
+            auto_fade_in: false,
+            auto_fade_out: false,
+            group_id: None,
         });
         self.tracks[track_idx].sort_clips();
+        self.apply_overlap_crossfades_on_track(track_idx);
     }
 
     fn split_and_shift_track_right(&mut self, track_idx: usize, pos: u64, delta: u64) {
@@ -1045,6 +1052,9 @@ impl Project {
             fade_out_samples: xfade,
             fade_in_curve: 0.0,
             fade_out_curve: 0.0,
+            auto_fade_in: false,
+            auto_fade_out: false,
+            group_id: None,
         });
         self.tracks[t].sort_clips();
         true
@@ -1751,6 +1761,137 @@ impl Project {
 
         self.tracks[to_track].clips.push(clip);
         self.tracks[to_track].sort_clips();
+        self.apply_overlap_crossfades_on_track(to_track);
+        if from_track != to_track {
+            self.apply_overlap_crossfades_on_track(from_track);
+        }
+    }
+
+    /// Recompute automatic overlap crossfades across all clips on `track_idx`.
+    /// When `auto_overlap_xfade` is enabled, overlapping clip boundaries crossfade across the exact
+    /// overlap duration; when disabled, overlaps clamp to `micro_crossfade_ms`.
+    /// Manual corner fades (`auto_fade_in/out == false`) are never overwritten.
+    pub fn apply_overlap_crossfades_on_track(&mut self, track_idx: usize) {
+        if track_idx >= self.tracks.len() {
+            return;
+        }
+        let auto_match = self.auto_overlap_xfade;
+        let max_fixed = self.micro_crossfade_samples();
+        let clips = &mut self.tracks[track_idx].clips;
+        clips.sort_by_key(|c| (c.timeline_start, c.timeline_end()));
+
+        // Clear previous auto-overlap fades before recomputing active overlaps
+        for c in clips.iter_mut() {
+            if c.auto_fade_in {
+                c.fade_in_samples = 0;
+                c.auto_fade_in = false;
+            }
+            if c.auto_fade_out {
+                c.fade_out_samples = 0;
+                c.auto_fade_out = false;
+            }
+        }
+
+        let n = clips.len();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let end_i = clips[i].timeline_end();
+                let start_j = clips[j].timeline_start;
+                if start_j >= end_i {
+                    break;
+                }
+                let end_j = clips[j].timeline_end();
+                // True transition overlap where earlier clip ends inside later clip
+                if end_j > end_i && start_j > clips[i].timeline_start {
+                    let overlap = end_i - start_j;
+                    let xf = if auto_match {
+                        overlap
+                    } else {
+                        overlap.min(max_fixed)
+                    };
+                    if xf > 0 {
+                        if clips[i].auto_fade_out || clips[i].fade_out_samples == 0 {
+                            let cap = clips[i].length.saturating_sub(clips[i].fade_in_samples);
+                            let dur = xf.min(cap);
+                            if dur > 0 {
+                                clips[i].fade_out_samples = dur;
+                                clips[i].auto_fade_out = true;
+                            }
+                        }
+                        if clips[j].auto_fade_in || clips[j].fade_in_samples == 0 {
+                            let cap = clips[j].length.saturating_sub(clips[j].fade_out_samples);
+                            let dur = xf.min(cap);
+                            if dur > 0 {
+                                clips[j].fade_in_samples = dur;
+                                clips[j].auto_fade_in = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Recompute automatic overlap crossfades on every track in the project.
+    pub fn recompute_all_overlap_crossfades(&mut self) {
+        let n = self.tracks.len();
+        for t in 0..n {
+            self.apply_overlap_crossfades_on_track(t);
+        }
+    }
+
+    /// Move a group of clips `(clip_id, orig_track, cur_track, orig_start)` atomically by
+    /// `(delta_samples, delta_track)` without pushing Undo (caller pushes Undo once per drag).
+    /// Updates `cur_track` in-place for each moved item and recomputes overlap crossfades.
+    pub fn move_clip_group_no_undo(
+        &mut self,
+        items: &mut [(u64, usize, usize, u64)],
+        delta_samples: i64,
+        delta_track: isize,
+    ) {
+        let num_tracks = self.tracks.len();
+        if items.is_empty() || num_tracks == 0 {
+            return;
+        }
+        let mut extracted: Vec<(usize, TrackClip)> = Vec::with_capacity(items.len());
+        let mut touched_tracks: Vec<usize> = Vec::new();
+
+        for item in items.iter_mut() {
+            let (clip_id, orig_track, cur_track, orig_start) = *item;
+            if cur_track >= num_tracks {
+                continue;
+            }
+            let Some(pos_idx) = self.tracks[cur_track]
+                .clips
+                .iter()
+                .position(|c| c.id == clip_id)
+            else {
+                continue;
+            };
+            let target_track = (orig_track as isize + delta_track)
+                .clamp(0, (num_tracks - 1) as isize) as usize;
+            let target_start = (orig_start as i64 + delta_samples).max(0) as u64;
+
+            if !touched_tracks.contains(&cur_track) {
+                touched_tracks.push(cur_track);
+            }
+            if !touched_tracks.contains(&target_track) {
+                touched_tracks.push(target_track);
+            }
+
+            let mut clip = self.tracks[cur_track].clips.remove(pos_idx);
+            clip.timeline_start = target_start;
+            item.2 = target_track;
+            extracted.push((target_track, clip));
+        }
+
+        for (target_track, clip) in extracted {
+            self.tracks[target_track].clips.push(clip);
+        }
+        for t in touched_tracks {
+            self.tracks[t].sort_clips();
+            self.apply_overlap_crossfades_on_track(t);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1827,6 +1968,9 @@ impl Project {
                 fade_out_samples: xfade,
                 fade_in_curve: 0.0,
                 fade_out_curve: 0.0,
+                auto_fade_in: false,
+                auto_fade_out: false,
+                group_id: None,
             });
             self.tracks[track_idx].sort_clips();
         }
@@ -1863,6 +2007,16 @@ impl Project {
             self.push_undo();
             self.markers.retain(|m| m.id != id);
         }
+    }
+
+    pub fn clear_all_markers(&mut self) -> usize {
+        let n = self.markers.len();
+        if n == 0 {
+            return 0;
+        }
+        self.push_undo();
+        self.markers.clear();
+        n
     }
 
     pub fn prev_marker(&self, from: u64) -> Option<u64> {
@@ -2184,9 +2338,199 @@ impl Project {
         let mut copy = orig;
         copy.id = new_id;
         copy.timeline_start = insert_pos;
+        copy.group_id = None;
+        copy.auto_fade_in = false;
+        copy.auto_fade_out = false;
         self.tracks[track_idx].clips.push(copy);
         self.tracks[track_idx].sort_clips();
         true
+    }
+
+    // -------------------------------------------------------------------------
+    // Clip Groups & Option/Alt-Drag Duplication
+    // -------------------------------------------------------------------------
+
+    /// Return all `(track_idx, clip_id)` pairs belonging to `group_id`.
+    pub fn clips_in_group(&self, group_id: u64) -> Vec<(usize, u64)> {
+        let mut out = Vec::new();
+        for (ti, tr) in self.tracks.iter().enumerate() {
+            for c in &tr.clips {
+                if c.group_id == Some(group_id) {
+                    out.push((ti, c.id));
+                }
+            }
+        }
+        out
+    }
+
+    /// Return the `group_id` of a specific clip, if grouped.
+    pub fn clip_group_id(&self, track_idx: usize, clip_id: u64) -> Option<u64> {
+        self.tracks
+            .get(track_idx)?
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .and_then(|c| c.group_id)
+    }
+
+    /// Clean up any Clip Group that has fewer than 2 remaining members.
+    fn cleanup_singleton_groups(&mut self) {
+        let mut counts: HashMap<u64, usize> = HashMap::new();
+        for tr in &self.tracks {
+            for c in &tr.clips {
+                if let Some(gid) = c.group_id {
+                    *counts.entry(gid).or_insert(0) += 1;
+                }
+            }
+        }
+        for tr in &mut self.tracks {
+            for c in &mut tr.clips {
+                if let Some(gid) = c.group_id {
+                    if counts.get(&gid).copied().unwrap_or(0) < 2 {
+                        c.group_id = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Group 2 or more clips (across 1 or multiple tracks) into a new synchronized Clip Group.
+    /// Returns `Some(new_group_id)` on success.
+    pub fn group_clips(&mut self, targets: &[(usize, u64)]) -> Option<u64> {
+        let mut valid: Vec<(usize, u64)> = Vec::new();
+        for &(ti, cid) in targets {
+            if ti < self.tracks.len()
+                && self.tracks[ti].clips.iter().any(|c| c.id == cid)
+                && !valid.contains(&(ti, cid))
+            {
+                valid.push((ti, cid));
+            }
+        }
+        if valid.len() < 2 {
+            return None;
+        }
+        self.push_undo();
+        let gid = self.alloc_id();
+        for (ti, cid) in valid {
+            if let Some(c) = self.tracks[ti].clips.iter_mut().find(|c| c.id == cid) {
+                c.group_id = Some(gid);
+            }
+        }
+        self.cleanup_singleton_groups();
+        Some(gid)
+    }
+
+    /// Remove a single clip from its Clip Group (leaves other group members intact;
+    /// auto-dissolves if only 1 clip remains in that group).
+    pub fn remove_clip_from_group(&mut self, track_idx: usize, clip_id: u64) -> bool {
+        if self.clip_group_id(track_idx, clip_id).is_none() {
+            return false;
+        }
+        self.push_undo();
+        if let Some(c) = self.tracks[track_idx]
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+        {
+            c.group_id = None;
+        }
+        self.cleanup_singleton_groups();
+        true
+    }
+
+    /// Dissolve an entire Clip Group, clearing `group_id` on all its members.
+    pub fn ungroup_clip_group(&mut self, group_id: u64) -> usize {
+        let members = self.clips_in_group(group_id);
+        if members.is_empty() {
+            return 0;
+        }
+        self.push_undo();
+        for (ti, cid) in &members {
+            if let Some(c) = self.tracks[*ti].clips.iter_mut().find(|c| c.id == *cid) {
+                c.group_id = None;
+            }
+        }
+        members.len()
+    }
+
+    /// Delete a specific list of `(track_idx, clip_id)` clips in a single Undo step.
+    pub fn delete_clips_list(&mut self, targets: &[(usize, u64)]) -> usize {
+        let mut valid: Vec<(usize, u64)> = Vec::new();
+        for &(ti, cid) in targets {
+            if ti < self.tracks.len()
+                && self.tracks[ti].clips.iter().any(|c| c.id == cid)
+                && !valid.contains(&(ti, cid))
+            {
+                valid.push((ti, cid));
+            }
+        }
+        if valid.is_empty() {
+            return 0;
+        }
+        self.push_undo();
+        let mut touched: Vec<usize> = Vec::new();
+        for (ti, cid) in &valid {
+            self.tracks[*ti].clips.retain(|c| c.id != *cid);
+            if !touched.contains(ti) {
+                touched.push(*ti);
+            }
+        }
+        self.cleanup_singleton_groups();
+        for t in touched {
+            self.apply_overlap_crossfades_on_track(t);
+        }
+        valid.len()
+    }
+
+    /// Delete a clip — if it belongs to a Clip Group, deletes ALL clips in that group in 1 Undo step!
+    pub fn delete_clip_or_group(&mut self, track_idx: usize, clip_id: u64) -> usize {
+        if let Some(gid) = self.clip_group_id(track_idx, clip_id) {
+            let members = self.clips_in_group(gid);
+            self.delete_clips_list(&members)
+        } else {
+            self.delete_clips_list(&[(track_idx, clip_id)])
+        }
+    }
+
+    /// Duplicate one or more clips in-place without pushing Undo (caller pushes Undo before calling).
+    /// Used by `Alt/Option + Drag` to clone and immediately drag the clone(s).
+    /// Returns `(track_idx, new_clip_id, timeline_start)` in matching order.
+    pub fn duplicate_clips_in_place_no_undo(
+        &mut self,
+        targets: &[(usize, u64)],
+        preserve_as_new_group: bool,
+    ) -> Vec<(usize, u64, u64)> {
+        let new_gid = if preserve_as_new_group && targets.len() >= 2 {
+            Some(self.alloc_id())
+        } else {
+            None
+        };
+        let mut out = Vec::with_capacity(targets.len());
+        let mut touched = Vec::new();
+        for &(ti, cid) in targets {
+            if ti >= self.tracks.len() {
+                continue;
+            }
+            let Some(orig) = self.tracks[ti].clips.iter().find(|c| c.id == cid).cloned() else {
+                continue;
+            };
+            let new_id = self.alloc_id();
+            let mut copy = orig;
+            copy.id = new_id;
+            copy.group_id = new_gid;
+            copy.auto_fade_in = false;
+            copy.auto_fade_out = false;
+            let start = copy.timeline_start;
+            self.tracks[ti].clips.push(copy);
+            if !touched.contains(&ti) {
+                touched.push(ti);
+            }
+            out.push((ti, new_id, start));
+        }
+        for t in touched {
+            self.tracks[t].sort_clips();
+        }
+        out
     }
 
     /// Split `clip_id` on `track_idx` at `[sel_start, sel_end)` into Left / Middle / Right clips
@@ -2266,6 +2610,9 @@ impl Project {
             } else {
                 0.0
             },
+            auto_fade_in: false,
+            auto_fade_out: false,
+            group_id: None,
         };
         self.tracks[track_idx].clips.push(mid_clip);
 
@@ -2284,6 +2631,9 @@ impl Project {
                 fade_out_samples: orig.fade_out_samples.min(right_len),
                 fade_in_curve: 0.0,
                 fade_out_curve: orig.fade_out_curve,
+                auto_fade_in: false,
+                auto_fade_out: orig.auto_fade_out,
+                group_id: orig.group_id,
             };
             self.tracks[track_idx].clips.push(right_clip);
         }
@@ -2375,6 +2725,9 @@ impl Project {
                     fade_out_samples: c.fade_out_samples,
                     fade_in_curve: c.fade_in_curve,
                     fade_out_curve: c.fade_out_curve,
+                    auto_fade_in: c.auto_fade_in,
+                    auto_fade_out: c.auto_fade_out,
+                    group_id: c.group_id,
                 });
             }
             s_tracks.push(SerTrack {
@@ -2419,6 +2772,7 @@ impl Project {
             sel_end: self.sel_end,
             audition_secs: self.audition_secs,
             micro_crossfade_ms: self.micro_crossfade_ms,
+            auto_overlap_xfade: self.auto_overlap_xfade,
             record_mode: self.record_mode,
             master: self.master,
         };
@@ -2506,6 +2860,7 @@ impl Project {
         proj.sel_end = doc.sel_end;
         proj.audition_secs = doc.audition_secs;
         proj.micro_crossfade_ms = doc.micro_crossfade_ms;
+        proj.auto_overlap_xfade = doc.auto_overlap_xfade;
         proj.record_mode = doc.record_mode;
         proj.master = doc.master;
         proj.markers = doc.markers;
@@ -2534,6 +2889,9 @@ impl Project {
             for sc in st.clips {
                 max_id = max_id.max(sc.id + 1).max(sc.buffer_id + 1);
                 let src = load_buf(sc.buffer_id, &sc.audio_file)?;
+                if let Some(gid) = sc.group_id {
+                    max_id = max_id.max(gid + 1);
+                }
                 tr.clips.push(TrackClip {
                     id: sc.id,
                     name: sc.name,
@@ -2546,6 +2904,9 @@ impl Project {
                     fade_out_samples: sc.fade_out_samples,
                     fade_in_curve: sc.fade_in_curve.clamp(-1.0, 1.0),
                     fade_out_curve: sc.fade_out_curve.clamp(-1.0, 1.0),
+                    auto_fade_in: sc.auto_fade_in,
+                    auto_fade_out: sc.auto_fade_out,
+                    group_id: sc.group_id,
                 });
             }
             tr.sort_clips();
@@ -2572,6 +2933,10 @@ impl Project {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 struct SerProject {
     name: String,
@@ -2584,6 +2949,8 @@ struct SerProject {
     sel_end: u64,
     audition_secs: f32,
     micro_crossfade_ms: f32,
+    #[serde(default = "default_true")]
+    auto_overlap_xfade: bool,
     record_mode: RecordMode,
     #[serde(default)]
     master: MasterBusSettings,
@@ -2633,6 +3000,12 @@ struct SerClip {
     fade_in_curve: f32,
     #[serde(default)]
     fade_out_curve: f32,
+    #[serde(default)]
+    auto_fade_in: bool,
+    #[serde(default)]
+    auto_fade_out: bool,
+    #[serde(default)]
+    group_id: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -3395,5 +3768,108 @@ mod tests {
         assert!(mid_in > 0.72, "Convex fade-in midpoint should be > 0.72, got {}", mid_in);
         assert!((mid_flat - 1.0).abs() < 1e-6);
         assert!(mid_out < 0.22, "Concave fade-out midpoint should be < 0.22, got {}", mid_out);
+    }
+
+    #[test]
+    fn test_auto_overlap_xfade_matches_overlap_length() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        let a = Arc::new(AudioBuffer::new(1, "A".into(), sr, vec![0.5; 20000], None));
+        let b = Arc::new(AudioBuffer::new(2, "B".into(), sr, vec![0.5; 20000], None));
+        proj.insert_buffer_on_track(0, 0, a, "A".into());
+        proj.insert_buffer_on_track(0, 25000, b, "B".into());
+        let b_id = proj.tracks[0].clips[1].id;
+
+        // Overlap B onto A by exactly 6000 samples (14000..20000)
+        proj.move_clip_no_undo(0, b_id, 0, 14000);
+        assert_eq!(proj.tracks[0].clips[0].fade_out_samples, 6000);
+        assert_eq!(proj.tracks[0].clips[1].fade_in_samples, 6000);
+        assert!(proj.tracks[0].clips[0].auto_fade_out);
+        assert!(proj.tracks[0].clips[1].auto_fade_in);
+
+        // Shrink overlap to 2500 samples (17500..20000) -> auto crossfade matches 2500 live
+        proj.move_clip_no_undo(0, b_id, 0, 17500);
+        assert_eq!(proj.tracks[0].clips[0].fade_out_samples, 2500);
+        assert_eq!(proj.tracks[0].clips[1].fade_in_samples, 2500);
+
+        // Pull B completely off A -> auto-overlap fades cleanly reset to 0
+        proj.move_clip_no_undo(0, b_id, 0, 22000);
+        assert_eq!(proj.tracks[0].clips[0].fade_out_samples, 0);
+        assert_eq!(proj.tracks[0].clips[1].fade_in_samples, 0);
+    }
+
+    #[test]
+    fn test_clear_all_markers_and_undo() {
+        let mut proj = Project::new(48000);
+        proj.add_marker(48000, None);
+        proj.add_marker(96000, None);
+        proj.add_marker(144000, None);
+        assert_eq!(proj.markers.len(), 3);
+
+        let cleared = proj.clear_all_markers();
+        assert_eq!(cleared, 3);
+        assert!(proj.markers.is_empty());
+
+        assert!(proj.undo());
+        assert_eq!(proj.markers.len(), 3);
+    }
+
+    #[test]
+    fn test_clip_group_move_duplicate_remove_and_delete() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        proj.add_track();
+        proj.add_track();
+        let a = Arc::new(AudioBuffer::new(1, "A".into(), sr, vec![0.4; 10000], None));
+        let b = Arc::new(AudioBuffer::new(2, "B".into(), sr, vec![0.4; 10000], None));
+        let c = Arc::new(AudioBuffer::new(3, "C".into(), sr, vec![0.4; 10000], None));
+        proj.insert_buffer_on_track(0, 1000, a, "A".into());
+        proj.insert_buffer_on_track(1, 5000, b, "B".into());
+        proj.insert_buffer_on_track(2, 9000, c, "C".into());
+        let id_a = proj.tracks[0].clips[0].id;
+        let id_b = proj.tracks[1].clips[0].id;
+        let id_c = proj.tracks[2].clips[0].id;
+
+        // 1. Group all 3 clips across tracks 0, 1, 2
+        let gid = proj.group_clips(&[(0, id_a), (1, id_b), (2, id_c)]).unwrap();
+        assert_eq!(proj.clips_in_group(gid).len(), 3);
+
+        // 2. Synced group move (+4000 samples, +1 track down)
+        let mut items = vec![
+            (id_a, 0, 0, 1000),
+            (id_b, 1, 1, 5000),
+            (id_c, 2, 2, 9000),
+        ];
+        proj.move_clip_group_no_undo(&mut items, 4000, 1);
+        assert_eq!(proj.tracks[1].clips[0].id, id_a);
+        assert_eq!(proj.tracks[1].clips[0].timeline_start, 5000);
+        assert_eq!(proj.tracks[2].clips[0].id, id_b);
+        assert_eq!(proj.tracks[2].clips[0].timeline_start, 9000);
+        assert_eq!(proj.tracks[3].clips[0].id, id_c);
+        assert_eq!(proj.tracks[3].clips[0].timeline_start, 13000);
+
+        // 3. Alt/Option+Drag duplicate creates an independent Clip Group
+        let orig_members = proj.clips_in_group(gid);
+        let duped = proj.duplicate_clips_in_place_no_undo(&orig_members, true);
+        assert_eq!(duped.len(), 3);
+        let dup_gid = proj.clip_group_id(duped[0].0, duped[0].1).unwrap();
+        assert_ne!(dup_gid, gid);
+        assert_eq!(proj.clips_in_group(dup_gid).len(), 3);
+
+        // 4. Remove one clip from original group -> leaves 2 in original group
+        assert!(proj.remove_clip_from_group(3, id_c));
+        assert!(proj.clip_group_id(3, id_c).is_none());
+        assert_eq!(proj.clips_in_group(gid).len(), 2);
+
+        // 5. Remove another -> only 1 remains, so singleton group auto-clears!
+        assert!(proj.remove_clip_from_group(2, id_b));
+        assert!(proj.clip_group_id(1, id_a).is_none());
+
+        // 6. Delete duplicate group in 1 step -> deletes all 3 duplicates, Undo restores all 3!
+        let del = proj.delete_clip_or_group(duped[0].0, duped[0].1);
+        assert_eq!(del, 3);
+        assert!(proj.clips_in_group(dup_gid).is_empty());
+        assert!(proj.undo());
+        assert_eq!(proj.clips_in_group(dup_gid).len(), 3);
     }
 }
