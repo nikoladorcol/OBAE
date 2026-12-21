@@ -1,10 +1,11 @@
 use crate::dsp::{
-    MasterBusDsp, MasterBusSettings, TrackChannelDsp, TrackCompSettings, TrackDelaySettings,
-    TrackEqSettings, TrackReverbSettings, TrackSoftLimiterDsp, TrackSoftLimiterSettings,
+    MasterBusDsp, MasterBusSettings, MasterLimiterSettings, TrackChannelDsp, TrackCompSettings,
+    TrackDelaySettings, TrackEqSettings, TrackReverbSettings, TrackSoftLimiterDsp,
+    TrackSoftLimiterSettings,
 };
 use crate::media;
 use crate::model::{
-    db_to_linear, AudioBuffer, AutomationCurve, ClipListItem, Marker, RecordMode, Track,
+    db_to_linear, pan_gains, AudioBuffer, AutomationCurve, ClipListItem, Marker, RecordMode, Track,
     TrackClip, DEFAULT_TRACKS, MAX_TRACKS,
 };
 
@@ -131,6 +132,17 @@ impl Project {
 
     pub fn alloc_id_public(&mut self) -> u64 {
         self.alloc_id()
+    }
+
+    /// Restore an existing Clip List into a newly created project, advancing `next_id` so IDs never collide.
+    pub fn restore_clip_list(&mut self, clips: Vec<ClipListItem>, selected_id: Option<u64>) {
+        let mut max_id = self.next_id;
+        for c in &clips {
+            max_id = max_id.max(c.id + 1).max(c.buffer.id + 1);
+        }
+        self.next_id = max_id;
+        self.clip_list = clips;
+        self.selected_clip_list_id = selected_id.filter(|id| self.clip_list.iter().any(|c| c.id == *id));
     }
 
     pub fn micro_crossfade_samples(&self) -> u64 {
@@ -550,6 +562,7 @@ impl Project {
             auto_fade_in: false,
             auto_fade_out: false,
             group_id: None,
+            muted: false,
         });
         self.tracks[track_idx].sort_clips();
         self.apply_overlap_crossfades_on_track(track_idx);
@@ -1055,6 +1068,7 @@ impl Project {
             auto_fade_in: false,
             auto_fade_out: false,
             group_id: None,
+            muted: false,
         });
         self.tracks[t].sort_clips();
         true
@@ -1214,8 +1228,10 @@ impl Project {
                 && (track.eq.is_active()
                     || track.comp.is_active()
                     || track.slm.is_active()
+                    || track.limiter.is_active()
                     || track.delay.is_active()
                     || track.reverb.is_active());
+            let (pan_l, pan_r) = pan_gains(track.pan);
 
             for (i, pos) in (start..end).enumerate() {
                 let mut l = 0.0_f32;
@@ -1232,10 +1248,10 @@ impl Project {
                 }
                 if apply_automation {
                     let g = track.automation.gain_at(pos) * track_vol;
-                    l *= g;
-                    r *= g;
+                    l *= g * pan_l;
+                    r *= g * pan_r;
                     if has_dsp {
-                        let (pl, pr) = dsp.process_sample_full(
+                        let (pl, pr) = dsp.process_sample_channel(
                             l,
                             r,
                             track.eq,
@@ -1243,6 +1259,7 @@ impl Project {
                             track.slm,
                             track.delay,
                             track.reverb,
+                            track.limiter,
                         );
                         l = pl;
                         r = pr;
@@ -1315,9 +1332,10 @@ impl Project {
             }
             if apply_automation {
                 let g = track.automation.gain_at(pos) * track_vol;
-                l *= g;
-                r *= g;
-                let (pl, pr) = dsp.process_sample_full(
+                let (pan_l, pan_r) = pan_gains(track.pan);
+                l *= g * pan_l;
+                r *= g * pan_r;
+                let (pl, pr) = dsp.process_sample_channel(
                     l,
                     r,
                     track.eq,
@@ -1325,6 +1343,7 @@ impl Project {
                     track.slm,
                     track.delay,
                     track.reverb,
+                    track.limiter,
                 );
                 l = pl;
                 r = pr;
@@ -1372,8 +1391,10 @@ impl Project {
             let has_dsp = track.eq.is_active()
                 || track.comp.is_active()
                 || track.slm.is_active()
+                || track.limiter.is_active()
                 || track.delay.is_active()
                 || track.reverb.is_active();
+            let (pan_l, pan_r) = pan_gains(track.pan);
 
             if !has_dsp {
                 for c in &track.clips {
@@ -1383,8 +1404,8 @@ impl Project {
                         if let Some((cl, cr)) = c.sample_lr_at_timeline(pos) {
                             let g = track.automation.gain_at(pos) * track_vol;
                             let idx = pos as usize;
-                            left[idx] += cl * g;
-                            right[idx] += cr * g;
+                            left[idx] += cl * g * pan_l;
+                            right[idx] += cr * g * pan_r;
                         }
                     }
                 }
@@ -1404,14 +1425,15 @@ impl Project {
                         }
                     }
                     let g = track.automation.gain_at(pos) * track_vol;
-                    let (pl, pr) = dsp.process_sample_full(
-                        tl * g,
-                        tr * g,
+                    let (pl, pr) = dsp.process_sample_channel(
+                        tl * g * pan_l,
+                        tr * g * pan_r,
                         track.eq,
                         track.comp,
                         track.slm,
                         track.delay,
                         track.reverb,
+                        track.limiter,
                     );
                     let idx = pos as usize;
                     left[idx] += pl;
@@ -1494,8 +1516,10 @@ impl Project {
                 && (track.eq.is_active()
                     || track.comp.is_active()
                     || track.slm.is_active()
+                    || track.limiter.is_active()
                     || track.delay.is_active()
                     || track.reverb.is_active());
+            let (pan_l, pan_r) = pan_gains(track.pan);
             let base_done = t_step as u64 * len as u64;
 
             for (i, pos) in (start..end).enumerate() {
@@ -1520,10 +1544,10 @@ impl Project {
                 }
                 if apply_automation {
                     let g = track.automation.gain_at(pos) * track_vol;
-                    l *= g;
-                    r *= g;
+                    l *= g * pan_l;
+                    r *= g * pan_r;
                     if has_dsp {
-                        let (pl, pr) = dsp.process_sample_full(
+                        let (pl, pr) = dsp.process_sample_channel(
                             l,
                             r,
                             track.eq,
@@ -1531,6 +1555,7 @@ impl Project {
                             track.slm,
                             track.delay,
                             track.reverb,
+                            track.limiter,
                         );
                         l = pl;
                         r = pr;
@@ -1971,6 +1996,7 @@ impl Project {
                 auto_fade_in: false,
                 auto_fade_out: false,
                 group_id: None,
+                muted: false,
             });
             self.tracks[track_idx].sort_clips();
         }
@@ -2533,6 +2559,116 @@ impl Project {
         out
     }
 
+    /// Toggle non-destructive mute on one or more clips (automatically expands to full Clip Groups).
+    /// If at least one target clip is unmuted, mutes all; if all are muted, unmutes all.
+    /// Returns `Some(new_muted_state)` if any clip was toggled.
+    pub fn toggle_mute_clips(&mut self, targets: &[(usize, u64)]) -> Option<bool> {
+        let mut expanded: Vec<(usize, u64)> = Vec::new();
+        for &(ti, cid) in targets {
+            if ti >= self.tracks.len() {
+                continue;
+            }
+            if !self.tracks[ti].clips.iter().any(|c| c.id == cid) {
+                continue;
+            }
+            if let Some(gid) = self.clip_group_id(ti, cid) {
+                for m in self.clips_in_group(gid) {
+                    if !expanded.contains(&m) {
+                        expanded.push(m);
+                    }
+                }
+            } else if !expanded.contains(&(ti, cid)) {
+                expanded.push((ti, cid));
+            }
+        }
+        if expanded.is_empty() {
+            return None;
+        }
+        let any_unmuted = expanded.iter().any(|&(ti, cid)| {
+            self.tracks[ti]
+                .clips
+                .iter()
+                .find(|c| c.id == cid)
+                .map(|c| !c.muted)
+                .unwrap_or(false)
+        });
+        self.push_undo();
+        for (ti, cid) in expanded {
+            if let Some(c) = self.tracks[ti].clips.iter_mut().find(|c| c.id == cid) {
+                c.muted = any_unmuted;
+            }
+        }
+        Some(any_unmuted)
+    }
+
+    /// Non-destructively trim/shrink/expand a clip's left edge (`timeline_start` + `source_offset`).
+    /// Keeps `timeline_end()` anchored and clamps cleanly to `[0 .. source_len]`.
+    pub fn trim_clip_start_no_undo(&mut self, track_idx: usize, clip_id: u64, new_start: u64) {
+        if track_idx >= self.tracks.len() {
+            return;
+        }
+        const MIN_CLIP_LEN: u64 = 64;
+        if let Some(c) = self.tracks[track_idx].clips.iter_mut().find(|c| c.id == clip_id) {
+            let orig_end = c.timeline_end();
+            let earliest_by_source = c.timeline_start.saturating_sub(c.source_offset);
+            let max_start = orig_end.saturating_sub(MIN_CLIP_LEN);
+            let clamped_start = new_start.clamp(earliest_by_source, max_start);
+            if clamped_start == c.timeline_start {
+                return;
+            }
+            if clamped_start > c.timeline_start {
+                let d = clamped_start - c.timeline_start;
+                c.timeline_start = clamped_start;
+                c.source_offset = c.source_offset.saturating_add(d);
+                c.length = orig_end.saturating_sub(clamped_start);
+            } else {
+                let d = c.timeline_start - clamped_start;
+                c.timeline_start = clamped_start;
+                c.source_offset = c.source_offset.saturating_sub(d);
+                c.length = orig_end.saturating_sub(clamped_start);
+            }
+            if c.fade_in_samples + c.fade_out_samples > c.length {
+                c.fade_in_samples = c.fade_in_samples.min(c.length);
+                c.fade_out_samples =
+                    c.fade_out_samples.min(c.length.saturating_sub(c.fade_in_samples));
+            }
+        } else {
+            return;
+        }
+        self.tracks[track_idx].sort_clips();
+        self.apply_overlap_crossfades_on_track(track_idx);
+    }
+
+    /// Non-destructively trim/shrink/expand a clip's right edge (`length`).
+    /// Keeps `timeline_start` anchored and clamps cleanly to `[MIN_CLIP_LEN .. source_len - source_offset]`.
+    pub fn trim_clip_end_no_undo(&mut self, track_idx: usize, clip_id: u64, new_end: u64) {
+        if track_idx >= self.tracks.len() {
+            return;
+        }
+        const MIN_CLIP_LEN: u64 = 64;
+        if let Some(c) = self.tracks[track_idx].clips.iter_mut().find(|c| c.id == clip_id) {
+            let max_len = (c.source.len() as u64)
+                .saturating_sub(c.source_offset)
+                .max(MIN_CLIP_LEN);
+            let min_end = c.timeline_start.saturating_add(MIN_CLIP_LEN);
+            let max_end = c.timeline_start.saturating_add(max_len);
+            let clamped_end = new_end.clamp(min_end, max_end);
+            let new_len = clamped_end.saturating_sub(c.timeline_start);
+            if new_len == c.length {
+                return;
+            }
+            c.length = new_len;
+            if c.fade_in_samples + c.fade_out_samples > c.length {
+                c.fade_out_samples = c.fade_out_samples.min(c.length);
+                c.fade_in_samples =
+                    c.fade_in_samples.min(c.length.saturating_sub(c.fade_out_samples));
+            }
+        } else {
+            return;
+        }
+        self.apply_overlap_crossfades_on_track(track_idx);
+    }
+
     /// Split `clip_id` on `track_idx` at `[sel_start, sel_end)` into Left / Middle / Right clips
     /// in a single Undo step so the selected segment immediately becomes an independent movable clip.
     /// Returns `Some((mid_clip_id, mid_start, mid_end))` if a split occurred.
@@ -2613,6 +2749,7 @@ impl Project {
             auto_fade_in: false,
             auto_fade_out: false,
             group_id: None,
+            muted: orig.muted,
         };
         self.tracks[track_idx].clips.push(mid_clip);
 
@@ -2634,12 +2771,133 @@ impl Project {
                 auto_fade_in: false,
                 auto_fade_out: orig.auto_fade_out,
                 group_id: orig.group_id,
+                muted: orig.muted,
             };
             self.tracks[track_idx].clips.push(right_clip);
         }
 
         self.tracks[track_idx].sort_clips();
         Some((mid_id, mid_start, mid_end))
+    }
+
+    /// Split all clips crossing `self.playhead` on active selected tracks (plus any synchronized
+    /// Clip Group members crossing `self.playhead`) in a single Undo step (`S` shortcut).
+    /// Returns the number of clips split.
+    pub fn split_clips_at_playhead(&mut self) -> usize {
+        let pos = self.playhead;
+        let sel_tracks = self.active_selected_tracks();
+
+        let mut targets: Vec<(usize, u64)> = Vec::new();
+        let mut hit_groups: Vec<u64> = Vec::new();
+        for &ti in &sel_tracks {
+            if ti >= self.tracks.len() {
+                continue;
+            }
+            for c in &self.tracks[ti].clips {
+                if c.timeline_start < pos && pos < c.timeline_end() {
+                    let key = (ti, c.id);
+                    if !targets.contains(&key) {
+                        targets.push(key);
+                    }
+                    if let Some(gid) = c.group_id {
+                        if !hit_groups.contains(&gid) {
+                            hit_groups.push(gid);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also split any other members of affected Clip Groups crossing the Playhead
+        for gid in hit_groups {
+            for (ti, cid) in self.clips_in_group(gid) {
+                if let Some(c) = self.tracks[ti].clips.iter().find(|c| c.id == cid) {
+                    if c.timeline_start < pos && pos < c.timeline_end() && !targets.contains(&(ti, cid)) {
+                        targets.push((ti, cid));
+                    }
+                }
+            }
+        }
+
+        if targets.is_empty() {
+            return 0;
+        }
+
+        // Count how many clips per Clip Group are being split so right halves stay grouped if >= 2
+        let mut group_split_counts: HashMap<u64, usize> = HashMap::new();
+        for &(ti, cid) in &targets {
+            if let Some(gid) = self.clip_group_id(ti, cid) {
+                *group_split_counts.entry(gid).or_insert(0) += 1;
+            }
+        }
+
+        self.push_undo();
+        let mut right_group_ids: HashMap<u64, u64> = HashMap::new();
+        for (&gid, &cnt) in &group_split_counts {
+            if cnt >= 2 {
+                right_group_ids.insert(gid, self.alloc_id());
+            }
+        }
+
+        let mut touched_tracks: Vec<usize> = Vec::new();
+        let mut split_count = 0usize;
+
+        for (ti, cid) in targets {
+            let Some(idx) = self.tracks[ti].clips.iter().position(|c| c.id == cid) else {
+                continue;
+            };
+            let orig = self.tracks[ti].clips.remove(idx);
+            let orig_start = orig.timeline_start;
+            let orig_end = orig.timeline_end();
+            if pos <= orig_start || pos >= orig_end {
+                self.tracks[ti].clips.push(orig);
+                continue;
+            }
+            let left_len = pos - orig_start;
+            let right_len = orig_end - pos;
+
+            let mut left_clip = orig.clone();
+            left_clip.length = left_len;
+            left_clip.fade_in_samples = orig.fade_in_samples.min(left_len);
+            left_clip.fade_out_samples = 0;
+            left_clip.fade_out_curve = 0.0;
+            left_clip.auto_fade_out = false;
+
+            let right_gid = orig
+                .group_id
+                .and_then(|gid| right_group_ids.get(&gid).copied());
+            let right_clip = TrackClip {
+                id: self.alloc_id(),
+                name: orig.name.clone(),
+                source: orig.source.clone(),
+                timeline_start: pos,
+                source_offset: orig.source_offset + left_len,
+                length: right_len,
+                gain_linear: orig.gain_linear,
+                fade_in_samples: 0,
+                fade_out_samples: orig.fade_out_samples.min(right_len),
+                fade_in_curve: 0.0,
+                fade_out_curve: orig.fade_out_curve,
+                auto_fade_in: false,
+                auto_fade_out: orig.auto_fade_out,
+                group_id: right_gid,
+                muted: orig.muted,
+            };
+
+            self.tracks[ti].clips.push(left_clip);
+            self.tracks[ti].clips.push(right_clip);
+            if !touched_tracks.contains(&ti) {
+                touched_tracks.push(ti);
+            }
+            split_count += 1;
+        }
+
+        self.cleanup_singleton_groups();
+        for t in touched_tracks {
+            self.tracks[t].sort_clips();
+            self.apply_overlap_crossfades_on_track(t);
+        }
+        split_count
     }
 
     // -------------------------------------------------------------------------
@@ -2728,6 +2986,7 @@ impl Project {
                     auto_fade_in: c.auto_fade_in,
                     auto_fade_out: c.auto_fade_out,
                     group_id: c.group_id,
+                    muted: c.muted,
                 });
             }
             s_tracks.push(SerTrack {
@@ -2735,6 +2994,7 @@ impl Project {
                 clips: s_clips,
                 automation: t.automation.clone(),
                 volume_db: t.volume_db,
+                pan: t.pan,
                 mute: t.mute,
                 solo: t.solo,
                 arm: t.arm,
@@ -2745,8 +3005,10 @@ impl Project {
                 eq: t.eq,
                 comp: t.comp,
                 slm: t.slm,
+                limiter: t.limiter,
                 reverb: t.reverb,
                 delay: t.delay,
+                minimal_view: t.minimal_view,
             });
         }
 
@@ -2874,6 +3136,7 @@ impl Project {
             tr.name = st.name;
             tr.automation = st.automation;
             tr.volume_db = st.volume_db;
+            tr.pan = st.pan.clamp(-1.0, 1.0);
             tr.mute = st.mute;
             tr.solo = st.solo;
             tr.arm = st.arm;
@@ -2884,8 +3147,10 @@ impl Project {
             tr.eq = st.eq;
             tr.comp = st.comp;
             tr.slm = st.slm;
+            tr.limiter = st.limiter;
             tr.reverb = st.reverb;
             tr.delay = st.delay;
+            tr.minimal_view = st.minimal_view;
             for sc in st.clips {
                 max_id = max_id.max(sc.id + 1).max(sc.buffer_id + 1);
                 let src = load_buf(sc.buffer_id, &sc.audio_file)?;
@@ -2907,6 +3172,7 @@ impl Project {
                     auto_fade_in: sc.auto_fade_in,
                     auto_fade_out: sc.auto_fade_out,
                     group_id: sc.group_id,
+                    muted: sc.muted,
                 });
             }
             tr.sort_clips();
@@ -2962,6 +3228,8 @@ struct SerTrack {
     clips: Vec<SerClip>,
     automation: AutomationCurve,
     volume_db: f32,
+    #[serde(default)]
+    pan: f32,
     mute: bool,
     solo: bool,
     arm: bool,
@@ -2979,9 +3247,13 @@ struct SerTrack {
     #[serde(default)]
     slm: TrackSoftLimiterSettings,
     #[serde(default)]
+    limiter: MasterLimiterSettings,
+    #[serde(default)]
     reverb: TrackReverbSettings,
     #[serde(default)]
     delay: TrackDelaySettings,
+    #[serde(default)]
+    minimal_view: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -3006,6 +3278,8 @@ struct SerClip {
     auto_fade_out: bool,
     #[serde(default)]
     group_id: Option<u64>,
+    #[serde(default)]
+    muted: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -3469,22 +3743,41 @@ mod tests {
         assert!((r - (-0.25)).abs() < 1e-5);
         assert_eq!(dsp.last_gr_db, 0.0);
 
-        // 2) 3-Band EQ High boost boosts 10 kHz sine noticeably
+        // 2) 4-Band EQ High shelf (15.0 kHz) boosts 15 kHz sine noticeably & Hi-Mid (3.5 kHz) boosts 3.5 kHz
         let eq_boost = TrackEqSettings {
             enabled: true,
             low_db: 0.0,
             mid_db: 0.0,
+            high_mid_db: 0.0,
             high_db: 9.0,
         };
         let mut max_out = 0.0_f32;
         for i in 0..4800 {
-            let x = ((i as f32 / sr as f32) * 10000.0 * std::f32::consts::TAU).sin() * 0.2;
+            let x = ((i as f32 / sr as f32) * 15000.0 * std::f32::consts::TAU).sin() * 0.2;
             let (ol, _) = dsp.process_sample(x, x, eq_boost, TrackCompSettings::default());
             if i > 1000 {
                 max_out = max_out.max(ol.abs());
             }
         }
-        assert!(max_out > 0.35, "Expected high-shelf boost > 0.35, got {}", max_out);
+        assert!(max_out > 0.30, "Expected 15 kHz high-shelf boost > 0.30, got {}", max_out);
+
+        dsp.reset();
+        let eq_himid = TrackEqSettings {
+            enabled: true,
+            low_db: 0.0,
+            mid_db: 0.0,
+            high_mid_db: 9.0,
+            high_db: 0.0,
+        };
+        let mut max_hm = 0.0_f32;
+        for i in 0..4800 {
+            let x = ((i as f32 / sr as f32) * 3500.0 * std::f32::consts::TAU).sin() * 0.2;
+            let (ol, _) = dsp.process_sample(x, x, eq_himid, TrackCompSettings::default());
+            if i > 1000 {
+                max_hm = max_hm.max(ol.abs());
+            }
+        }
+        assert!(max_hm > 0.40, "Expected 3.5 kHz hi-mid boost > 0.40, got {}", max_hm);
 
         // 3) One-Knob 1:2.4 Compressor reduces gain on loud signal (10ms attack / 200ms release)
         dsp.reset();
@@ -3871,5 +4164,109 @@ mod tests {
         assert!(proj.clips_in_group(dup_gid).is_empty());
         assert!(proj.undo());
         assert_eq!(proj.clips_in_group(dup_gid).len(), 3);
+    }
+
+    #[test]
+    fn test_split_clips_at_playhead_single_and_group_undo() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        let a = Arc::new(AudioBuffer::new(1, "A".into(), sr, vec![0.5; 20000], None));
+        let b = Arc::new(AudioBuffer::new(2, "B".into(), sr, vec![0.5; 20000], None));
+        proj.insert_buffer_on_track(0, 0, a, "A".into());
+        proj.insert_buffer_on_track(1, 0, b, "B".into());
+        let id_a = proj.tracks[0].clips[0].id;
+        let id_b = proj.tracks[1].clips[0].id;
+
+        // 1. Single ungrouped split on focused track 0 at sample 8000
+        proj.select_only_track(0);
+        proj.playhead = 8000;
+        assert_eq!(proj.split_clips_at_playhead(), 1);
+        assert_eq!(proj.tracks[0].clips.len(), 2);
+        assert_eq!(proj.tracks[0].clips[0].timeline_start, 0);
+        assert_eq!(proj.tracks[0].clips[0].length, 8000);
+        assert_eq!(proj.tracks[0].clips[1].timeline_start, 8000);
+        assert_eq!(proj.tracks[0].clips[1].source_offset, 8000);
+        assert_eq!(proj.tracks[0].clips[1].length, 12000);
+        assert_eq!(proj.tracks[1].clips.len(), 1); // track 1 untouched
+
+        // Undo restores single clip cleanly
+        assert!(proj.undo());
+        assert_eq!(proj.tracks[0].clips.len(), 1);
+
+        // 2. Grouped split across Track 0 & Track 1: splitting Track 0 splits both & groups right halves!
+        let gid = proj.group_clips(&[(0, id_a), (1, id_b)]).unwrap();
+        proj.select_only_track(0);
+        proj.playhead = 10000;
+        assert_eq!(proj.split_clips_at_playhead(), 2);
+        assert_eq!(proj.tracks[0].clips.len(), 2);
+        assert_eq!(proj.tracks[1].clips.len(), 2);
+        assert_eq!(proj.tracks[0].clips[0].group_id, Some(gid));
+        assert_eq!(proj.tracks[1].clips[0].group_id, Some(gid));
+        let rgid = proj.tracks[0].clips[1].group_id.unwrap();
+        assert_ne!(rgid, gid);
+        assert_eq!(proj.tracks[1].clips[1].group_id, Some(rgid));
+    }
+
+    #[test]
+    fn test_clip_mute_trim_pan_and_track_limiter() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        let a = Arc::new(AudioBuffer::new(1, "A".into(), sr, vec![0.8; 20000], None));
+        proj.insert_buffer_on_track(0, 1000, a, "A".into());
+        let id_a = proj.tracks[0].clips[0].id;
+
+        // 1. Non-destructive Clip Trim Start & End
+        proj.trim_clip_start_no_undo(0, id_a, 5000);
+        assert_eq!(proj.tracks[0].clips[0].timeline_start, 5000);
+        assert_eq!(proj.tracks[0].clips[0].source_offset, 4000);
+        assert_eq!(proj.tracks[0].clips[0].length, 16000);
+
+        proj.trim_clip_end_no_undo(0, id_a, 15000);
+        assert_eq!(proj.tracks[0].clips[0].length, 10000);
+
+        // Expand back out to full source range cleanly
+        proj.trim_clip_start_no_undo(0, id_a, 0);
+        assert_eq!(proj.tracks[0].clips[0].timeline_start, 1000);
+        assert_eq!(proj.tracks[0].clips[0].source_offset, 0);
+
+        // 2. Non-destructive Clip Mute silences sample output & toggles back cleanly
+        assert_eq!(proj.toggle_mute_clips(&[(0, id_a)]), Some(true));
+        assert!(proj.tracks[0].clips[0].muted);
+        assert!(proj.tracks[0].clips[0].sample_lr_at_timeline(5000).is_none());
+        assert_eq!(proj.toggle_mute_clips(&[(0, id_a)]), Some(false));
+        assert!(proj.tracks[0].clips[0].sample_lr_at_timeline(5000).is_some());
+
+        // 3. Pan gains: center = (1, 1), full left = (1, 0), full right = (0, 1)
+        let (cl, cr) = pan_gains(0.0);
+        assert!((cl - 1.0).abs() < 1e-5 && (cr - 1.0).abs() < 1e-5);
+        let (ll, lr) = pan_gains(-1.0);
+        assert!((ll - 1.0).abs() < 1e-5 && lr.abs() < 1e-4);
+        let (rl, rr) = pan_gains(1.0);
+        assert!(rl.abs() < 1e-4 && (rr - 1.0).abs() < 1e-5);
+
+        // 4. Per-track Brickwall Limiter (LIM) clamps loud signal to ceiling
+        let mut dsp = TrackChannelDsp::new(sr);
+        let lim = MasterLimiterSettings {
+            enabled: true,
+            drive_db: 6.0,
+            ceiling_db: -6.0, // ~0.5012 linear
+            release_ms: 80.0,
+        };
+        let ceil_lin = 10.0_f32.powf(-6.0 / 20.0);
+        for _ in 0..200 {
+            let (ol, or) = dsp.process_sample_channel(
+                0.9,
+                0.9,
+                TrackEqSettings::default(),
+                TrackCompSettings::default(),
+                TrackSoftLimiterSettings::default(),
+                TrackDelaySettings::default(),
+                TrackReverbSettings::default(),
+                lim,
+            );
+            assert!(ol.abs() <= ceil_lin + 1e-4);
+            assert!(or.abs() <= ceil_lin + 1e-4);
+        }
+        assert!(dsp.last_lim_gr_db > 4.0);
     }
 }

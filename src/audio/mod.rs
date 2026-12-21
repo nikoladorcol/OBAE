@@ -2,12 +2,12 @@ mod loopback;
 
 use crate::audio::loopback::{LoopbackStream, RecTxArray};
 use crate::dsp::{
-    MasterBusDsp, MasterBusSettings, TrackChannelDsp, TrackCompSettings, TrackDelaySettings,
-    TrackEqSettings, TrackReverbSettings, TrackSoftLimiterSettings,
+    MasterBusDsp, MasterBusSettings, MasterLimiterSettings, TrackChannelDsp, TrackCompSettings,
+    TrackDelaySettings, TrackEqSettings, TrackReverbSettings, TrackSoftLimiterSettings,
 };
 use crate::model::project::Project;
 use crate::model::{
-    db_to_linear, AudioBuffer, AutomationCurve, RecordMode, TrackClip, MAX_TRACKS,
+    db_to_linear, pan_gains, AudioBuffer, AutomationCurve, RecordMode, TrackClip, MAX_TRACKS,
 };
 use arc_swap::ArcSwap;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -23,11 +23,13 @@ pub struct PlaybackTrack {
     pub clips: Vec<TrackClip>,
     pub automation: AutomationCurve,
     pub volume_linear: f32,
+    pub pan: f32,
     pub mute: bool,
     pub solo: bool,
     pub eq: TrackEqSettings,
     pub comp: TrackCompSettings,
     pub slm: TrackSoftLimiterSettings,
+    pub limiter: MasterLimiterSettings,
     pub delay: TrackDelaySettings,
     pub reverb: TrackReverbSettings,
 }
@@ -53,11 +55,13 @@ impl PlaybackGraph {
                 clips: t.clips.clone(),
                 automation: t.automation.clone(),
                 volume_linear: db_to_linear(t.volume_db),
+                pan: t.pan,
                 mute: t.mute,
                 solo: t.solo,
                 eq: t.eq,
                 comp: t.comp,
                 slm: t.slm,
+                limiter: t.limiter,
                 delay: t.delay,
                 reverb: t.reverb,
             })
@@ -92,7 +96,8 @@ impl PlaybackGraph {
         }
         if hit {
             let g = tr.automation.gain_at(pos) * tr.volume_linear;
-            (tl * g, tr_s * g)
+            let (pl, pr) = pan_gains(tr.pan);
+            (tl * g * pl, tr_s * g * pr)
         } else {
             (0.0, 0.0)
         }
@@ -120,6 +125,7 @@ impl PlaybackGraph {
                 if idx < dsp.len() {
                     dsp[idx].last_gr_db = 0.0;
                     dsp[idx].last_slm_gr_db = 0.0;
+                    dsp[idx].last_lim_gr_db = 0.0;
                 }
                 continue;
             }
@@ -127,6 +133,7 @@ impl PlaybackGraph {
                 if idx < dsp.len() {
                     dsp[idx].last_gr_db = 0.0;
                     dsp[idx].last_slm_gr_db = 0.0;
+                    dsp[idx].last_lim_gr_db = 0.0;
                 }
                 continue;
             }
@@ -142,10 +149,11 @@ impl PlaybackGraph {
                 && (tr.eq.is_active()
                     || tr.comp.is_active()
                     || tr.slm.is_active()
+                    || tr.limiter.is_active()
                     || tr.delay.is_active()
                     || tr.reverb.is_active())
             {
-                let (pl, pr) = dsp[idx].process_sample_full(
+                let (pl, pr) = dsp[idx].process_sample_channel(
                     tl,
                     tr_s,
                     tr.eq,
@@ -153,12 +161,14 @@ impl PlaybackGraph {
                     tr.slm,
                     tr.delay,
                     tr.reverb,
+                    tr.limiter,
                 );
                 tl = pl;
                 tr_s = pr;
             } else if idx < dsp.len() {
                 dsp[idx].last_gr_db = 0.0;
                 dsp[idx].last_slm_gr_db = 0.0;
+                dsp[idx].last_lim_gr_db = 0.0;
             }
 
             out_l += tl;
@@ -295,9 +305,10 @@ pub struct SharedAudioState {
     pub track_input_channel: [AtomicU32; MAX_TRACKS],
     pub track_input_stereo: [AtomicBool; MAX_TRACKS],
     pub track_input_loopback: [AtomicBool; MAX_TRACKS],
-    /// Live compressor & Soft Limiter Gain Reduction (positive dB value) per track.
+    /// Live compressor, Soft Limiter, and Brickwall Limiter Gain Reduction (positive dB value) per track.
     pub track_gr_db: [AtomicU32; MAX_TRACKS],
     pub track_slm_gr_db: [AtomicU32; MAX_TRACKS],
+    pub track_lim_gr_db: [AtomicU32; MAX_TRACKS],
     /// Live Stereo Out master compressor & limiter Gain Reduction (positive dB).
     pub master_comp_gr_db: AtomicU32,
     pub master_lim_gr_db: AtomicU32,
@@ -330,6 +341,7 @@ impl SharedAudioState {
             track_input_loopback: std::array::from_fn(|_| AtomicBool::new(false)),
             track_gr_db: std::array::from_fn(|_| AtomicU32::new(0)),
             track_slm_gr_db: std::array::from_fn(|_| AtomicU32::new(0)),
+            track_lim_gr_db: std::array::from_fn(|_| AtomicU32::new(0)),
             master_comp_gr_db: AtomicU32::new(0),
             master_lim_gr_db: AtomicU32::new(0),
             live_loop_enabled: AtomicBool::new(false),
@@ -360,6 +372,13 @@ impl SharedAudioState {
             return 0.0;
         }
         f32::from_bits(self.track_slm_gr_db[track_idx].load(Ordering::Relaxed))
+    }
+
+    pub fn get_track_lim_gr_db(&self, track_idx: usize) -> f32 {
+        if track_idx >= MAX_TRACKS {
+            return 0.0;
+        }
+        f32::from_bits(self.track_lim_gr_db[track_idx].load(Ordering::Relaxed))
     }
 
     pub fn get_master_comp_gr_db(&self) -> f32 {
@@ -851,6 +870,9 @@ fn build_output_stream(
                     for gr in &shared.track_slm_gr_db {
                         gr.store(0, Ordering::Relaxed);
                     }
+                    for gr in &shared.track_lim_gr_db {
+                        gr.store(0, Ordering::Relaxed);
+                    }
                     shared.recording_active.store(false, Ordering::Relaxed);
                     shared
                         .status
@@ -1273,6 +1295,8 @@ fn build_output_stream(
             shared.track_gr_db[i].store(rt.track_dsp[i].last_gr_db.to_bits(), Ordering::Relaxed);
             shared.track_slm_gr_db[i]
                 .store(rt.track_dsp[i].last_slm_gr_db.to_bits(), Ordering::Relaxed);
+            shared.track_lim_gr_db[i]
+                .store(rt.track_dsp[i].last_lim_gr_db.to_bits(), Ordering::Relaxed);
         }
 
         l += mon_sample.0;

@@ -20,8 +20,8 @@
 3. **Timeline & Track Headers (Center):**
    - **Dynamic 1 to 16 Tracks + Stereo Out** (starts with 2 tracks by default; add up to 16).
    - **Time Ruler & Marker Lane** at the top, with draggable `S` (Start), `E` (End), and Playhead handles.
-   - **Track Headers (Left):** Multi-track selection checkbox (`✓`), track name (double-click to rename), `EQ` / `CMP` / `SLM` row (right-click any to quick-bypass), `R` (Arm), `M` (Mute), `S` (Solo), `SYNC`, Mono/Stereo (`MO`/`ST`) selector, Input Channel / **`Loopback record (stereo)`** selector, track volume fader (`-∞` to `+12 dB`, double-click resets to `0.0 dB`), and **`RVB` (Reverb) / `DLY` (Delay)** buttons below the volume bar.
-   - **Fixed `STEREO OUT` Master Strip (Bottom-Left):** Master volume (double-click resets to `0.0 dB`), Master 3-Band `EQ`, Master 1:2.4 `CMP`, Broadcast Brickwall Peak Limiter (`LIM`), and a **`▾`/`▸` Minimize / Maximize** toggle to shrink `STEREO OUT` to a single compact row.
+   - **Track Headers (Left):** Multi-track selection checkbox (`✓`), track name (double-click to rename; right-click → **`Minimal View`** on 1 or multiple selected tracks to show only `R/M/S`, Input, and Volume), `EQ` / `CMP` / `SLM` / `LIM` row (right-click any to quick-bypass), `R` (Arm), `M` (Mute), `S` (Solo), `SYNC`, Mono/Stereo (`MO`/`ST`) selector, Input Channel / **`Loopback record (stereo)`** selector, track volume fader (`-∞` to `+12 dB`, double-click resets to `0.0 dB`), **Panning (`PAN` L/C/R, double-click resets to Center)**, and **`RVB` (Reverb) / `DLY` (Delay)** buttons.
+   - **Fixed `STEREO OUT` Master Strip (Bottom-Left):** Master volume (double-click resets to `0.0 dB`), Master 4-Band `EQ`, Master 1:2.4 `CMP`, Broadcast Brickwall Peak Limiter (`LIM`), a **`▾`/`▸` Minimize / Maximize** toggle, and **`View → Show STEREO OUT Strip`** to hide/show the entire bottom strip.
    - **Project Minimap (Bottom):** Full-project waveform overview of all tracks, markers, selection highlight, and draggable viewport window.
 4. **Unified PPM Broadcast Meter & Collapsible Clip List (Right Side):**
    - **7-Segment Peak Readout & Vertical PPM Meter (`-60` to `+6 dB`):** Automatically switches between `OUT` (pre-DAC mix bus, unclamped above `0 dB`) and `IN` (whenever one or more tracks are armed and idle/recording).
@@ -59,7 +59,7 @@ OBAE uses the classic **three-cursor broadcast workflow**:
 - **Play / Stop:** Press `Space` (or click `▶ Play`).
 - **Return Playhead Toggle:** Press `Enter` to alternate the Playhead between the Selection Start (`S`) and `00:00:00 00`.
 - **Pause:** Press `P`.
-- **Stop / Disarm:** Press `S` or `Esc`.
+- **Stop / Disarm:** Press `Space` (or `Esc`).
 - **Loop Playback:** Press `L` (or toggle `Loop` below the Clip List). Loop boundaries dynamically follow live edits to `S` and `E` while playing (and also apply during `B`/`N` Scrub playback).
 - **Follow Playhead (`▶| FOLLOW`, `` ` ``):** Press `` ` `` (Backtick) or click **`▶| FOLLOW (\`)`** in the toolbar (or `View → Follow Playhead`) to toggle Logic-style Follow Playhead:
   - When **ON**, once the Playhead reaches the right side of the timeline (~80%), the view rolls smoothly in lockstep with the Playhead.
@@ -106,7 +106,10 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 - **Double-Click a Track Header:** Selects all audio on that track.
 
 ### Clips, Slicing, Moving, Duplicating & Clip Groups
-- **Select a Clip:** Click the top header bar of any clip.
+- **Clip Trim / Shrink-Resize (Bottom Corners):** Every clip displays cyan corner trim handles at its **bottom-left** and **bottom-right** corners. Drag them horizontally to non-destructively trim/shrink or re-expand the clip's start and end edges.
+- **Mute Clip (`Option+M` macOS / `Alt+M` Windows):** Toggle non-destructive mute on the selected clip (or entire Clip Group / clip under Playhead), also available via right-click on any clip.
+- **Ghost Clip Drop Preview:** Dragging any clip from the Clip List onto a track displays a transparent full-length ghost clip preview (with waveform silhouette and exact duration) showing where it will land.
+- **Split Clip at Playhead (`S`):** Press **`S`** (or right-click → `Split Clip at Playhead (S)`) to cleanly split the clip under the Playhead on all selected tracks (and synchronized Clip Group members) in a single Undo step.
 - **Instant Slice-on-Click / Slice-and-Drag:** If you have an active selection (`S`–`E`) inside a clip, clicking or dragging the clip's top header bar inside the selection instantly splits the clip into `Left | Selected | Right` in a single Undo step — and you can keep dragging smoothly across any number of tracks while holding the mouse button!
 - **Move Clips:** Drag a clip's header (or hold **`Shift` + Drag** on the waveform) to move it along the track or vertically across tracks when `SYNC` is OFF.
 - **Duplicate & Drag (`Option+Drag` macOS / `Alt+Drag` Windows):** Hold **`Option`** (macOS) or **`Alt`** (Windows) and drag any clip (or Clip Group) to duplicate it immediately and drop the copy anywhere on any track in a single Undo step.
@@ -134,8 +137,9 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 ## 6. Volume Automation & Fades
 
 Each track carries a non-destructive Pro Tools-style volume automation curve (`-∞` to `+12 dB`):
-- **Add Breakpoint:** Double-click on the automation line/lane.
-- **Delete Breakpoint:** Double-click an existing dot, or `Option+Click` (macOS) / `Alt+Click` (Windows) on a dot.
+- **Add Breakpoint:** Double-click on the automation line/lane (while playing, Playhead continues rolling smoothly without jumping back!).
+- **Delete Breakpoint:** Double-click an existing dot, or `Option+Click` (macOS) / `Alt+Click` (Windows) directly on a dot.
+- **Reset Breakpoint to `0.0 dB`:** `Control+Click` (macOS) / `Ctrl+Click` (Windows) directly on any automation dot.
 - **Marquee Multi-Select Points:** Hold **`Cmd+Drag`** (macOS) or **`Ctrl+Drag`** (Windows) across multiple automation dots to box-select them, drag them together as a group, or press **`Backspace`** to delete all selected points. Dragging any dot (or selected group) stops cleanly at adjacent breakpoints and never crosses over neighbors.
 - **Selection Gain (`+` / `-` or `Cmd/Ctrl + ↑ / ↓`):** Nudges the selected range up or down by `1 dB` using clean 4-point automation ramps.
 - **Fade In (`I`) / Fade Out (`O`):** Applies smooth broadcast volume fade-in or fade-out ramps across the current selection.
@@ -152,16 +156,18 @@ Each track carries a non-destructive Pro Tools-style volume automation curve (`-
 ## 7. Track Channel Strip & Stereo Out Master Bus
 
 ### Per-Track DSP (`EQ`, `CMP`, `SLM`, `RVB` & `DLY` on every Track Header)
-- **3-Band Broadcast EQ (`EQ`):** Low Shelf (`100 Hz`), Mid Peak (`1.5 kHz`), High Shelf (`8 kHz`), `±15 dB` per band with bypass toggle.
+- **4-Band Broadcast EQ (`EQ`):** Low Shelf (`100 Hz`), Lo-Mid Bell (`600 Hz`), Hi-Mid Bell (`3.5 kHz`), High Shelf (`15.0 kHz`, Air / `>12 kHz`), `±12 dB` per band with `Active` checkbox and right-click quick-bypass.
 - **One-Knob Compressor (`CMP`):** Smooth radio voice leveling (`1:2.4` ratio, `10 ms` attack, `200 ms` release) with live Gain Reduction meter.
 - **Soft Limiter / Field Rescue (`SLM`):** Engineered specifically for raw journalist field recordings with extreme dynamic swings and sudden mic/wind spikes. Click **`SLM`** to immediately engage broadcast dynamics taming (`Light`, `Field Voice`, `Heavy Rescue` presets + Ceiling control), right-click **`SLM`** to toggle bypass, or click **`Bake SLM into Track Audio`** inside the SLM window to flatten the waveform on the timeline before hitting **`Q`** to Peak Normalize!
+- **Per-Track Brickwall Limiter (`LIM`, next to `SLM`):** Channel brickwall peak limiter with `Drive`, `Ceiling` (`-1 / -3 / -9 dB` presets), `Release`, and live GR meter. Right-click `LIM` to quick-toggle on/off.
+- **Per-Track Panning (`PAN`, below Volume fader):** Smooth `L / C / R` stereo balance pan; double-click resets cleanly to Center (`0`).
 - **Stereo Reverb (`RVB`, below Volume fader):** Broadcast stereo reverb with **`Short` / `Long`** type selector, **Wet/Dry** rotary knob, and **Reverb Time** (`0.2–6.0 s`). Right-click `RVB` to quick-bypass.
 - **Stereo Delay (`DLY`, below Volume fader):** Smooth stereo echo with **Wet/Dry** rotary knob and **Delay Time** (`20–1500 ms`). Right-click `DLY` to quick-bypass.
 
 ### Fixed `STEREO OUT` Master Bus (Bottom-Left)
 Applies identically to **real-time playback** AND **all offline Clip List / Mixdown exports**:
 - **Master Volume Fader** (`-∞` to `+12 dB`).
-- **Master 3-Band EQ (`EQ`).**
+- **Master 4-Band EQ (`EQ`):** `100 Hz` / `600 Hz` / `3.5 kHz` / `15.0 kHz`.
 - **Master One-Knob Compressor (`CMP`, 1:2.4).**
 - **Broadcast Brickwall Peak Limiter (`LIM`):** Adjustable `Drive`, `Ceiling` (with `-1 dB`, `-3 dB`, `-9 dB` broadcast presets), `Release`, and live Gain Reduction meter.
 
@@ -205,7 +211,7 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 |---|---|---|
 | Play / Stop / Roll Armed Rec | `Space` | `Space` |
 | Alternate Playhead: Start ↔ `00:00` | `↩` (Enter) | `Enter` |
-| Pause / Stop & Disarm | `P` / `S` or `Esc` | `P` / `S` or `Esc` |
+| Pause / Stop & Disarm | `P` / `Esc` (or `Space`) | `P` / `Esc` (or `Space`) |
 | Arm Record / Arm from Marker (then `Space`) | `R` / `T` | `R` / `T` |
 | Arm / Disarm Focused Track | `⌥R` | `Alt+R` |
 | Play Selection / Over / Before / After | `1` / `2` / `3` / `4` | `1` / `2` / `3` / `4` |
@@ -222,7 +228,11 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Move Clip / Shift Whole Track | `⇧+Drag` / `⌘+⇧+Drag` | `Shift+Drag` / `Ctrl+Shift+Drag` |
 | Duplicate Clip (or Group) & Drag | `⌥+Drag` | `Alt+Drag` |
 | Multi-Select Clips for Clip Group | `⌥+Click` | `Alt+Click` |
-| Reset Track / Stereo Out Volume to `0.0 dB` | Double-Click `VOL`/`OUT` | Double-Click `VOL`/`OUT` |
+| Mute / Unmute Clip (or Clip Group) | `⌥M` | `Alt+M` |
+| Reset Automation Dot to `0.0 dB` | `⌃+Click` on dot | `Ctrl+Click` on dot |
+| Delete Automation Dot | Double-Click / `⌥+Click` | Double-Click / `Alt+Click` |
+| Reset Track Vol / Pan / Stereo Out | Double-Click `VOL`/`PAN`/`OUT` | Double-Click `VOL`/`PAN`/`OUT` |
+| Split Clip(s) at Playhead | `S` | `S` |
 | Ripple Delete / Erase / Crop Both | `⌫` / `⌘E` / `⌘T` | `Backspace`/`Del` / `Ctrl+E` / `Ctrl+T` |
 | Insert Silence (`0.2 / 0.5 / 1 / 5 / 10s`) | `⌘1` .. `⌘5` | `Ctrl+1` .. `Ctrl+5` |
 | Selection Gain `+1 dB` / `-1 dB` | `+`/`-` (or `⌘↑`/`⌘↓`) | `+`/`-` (or `Ctrl+↑`/`Ctrl+↓`) |

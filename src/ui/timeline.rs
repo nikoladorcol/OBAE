@@ -7,7 +7,8 @@ use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke
 use std::sync::Arc;
 
 pub const TRACK_HEADER_WIDTH: f32 = 196.0;
-pub const TRACK_DEFAULT_MIN_HEIGHT: f32 = 158.0; // Guarantees all 6 track control rows (incl. VOL + RVB/DLY) stay visible
+pub const TRACK_DEFAULT_MIN_HEIGHT: f32 = 180.0; // Guarantees all 7 track control rows (incl. VOL, PAN & RVB/DLY) stay visible
+pub const TRACK_MINIMAL_HEIGHT: f32 = 104.0;     // Compact height for Minimal View (Name, R/M/S, Input, VOL)
 pub const TRACK_MANUAL_MIN_HEIGHT: f32 = 76.0;   // Users can still manually shrink tracks smaller if desired
 pub const RULER_HEIGHT: f32 = 24.0;
 pub const MARKER_LANE_HEIGHT: f32 = 20.0;
@@ -28,6 +29,8 @@ pub enum TimelineAction {
     ToggleComp(usize),
     OpenSlm(usize),
     ToggleSlm(usize),
+    OpenLim(usize),
+    ToggleLim(usize),
     OpenReverb(usize),
     ToggleReverb(usize),
     OpenDelay(usize),
@@ -45,6 +48,7 @@ pub enum TimelineAction {
         source: MonoSource,
     },
     RippleDelete,
+    SplitClipAtPlayhead,
     Erase,
     CropBoth,
     Cut,
@@ -52,6 +56,10 @@ pub enum TimelineAction {
     Paste,
     ClearTrack(usize),
     DuplicateClip {
+        track_idx: usize,
+        clip_id: u64,
+    },
+    ToggleMuteClip {
         track_idx: usize,
         clip_id: u64,
     },
@@ -147,6 +155,14 @@ enum DragMode {
         start_y: f32,
         start_curve: f32,
     },
+    TrimClipStart {
+        track: usize,
+        clip_id: u64,
+    },
+    TrimClipEnd {
+        track: usize,
+        clip_id: u64,
+    },
     PanMinimap,
 }
 
@@ -162,8 +178,12 @@ pub struct TimelineState {
     pub vertical_zoom: f32,
     pub show_automation: bool,
     pub follow_playhead: bool,
+    /// View menu toggle to show/hide the entire bottom STEREO OUT + minimap strip.
+    pub show_stereo_out: bool,
     /// When true, collapses the bottom STEREO OUT + minimap strip to a single compact 24px row.
     pub stereo_out_minimized: bool,
+    /// Deferred seek while playing so double-clicking to add a volume dot NEVER jumps the Playhead!
+    pending_play_seek: Option<(u64, f64)>,
     drag_mode: DragMode,
     undo_pushed_for_drag: bool,
     pub selected_clip: Option<(usize, u64)>,
@@ -199,7 +219,9 @@ impl Default for TimelineState {
             vertical_zoom: 1.0,
             show_automation: true,
             follow_playhead: true,
+            show_stereo_out: true,
             stereo_out_minimized: false,
+            pending_play_seek: None,
             drag_mode: DragMode::None,
             undo_pushed_for_drag: false,
             selected_clip: None,
@@ -262,20 +284,29 @@ impl TimelineState {
         valid.len()
     }
 
-    pub fn resolve_track_heights(&mut self, num_tracks: usize, avail_h: f32) -> Vec<f32> {
-        let n = num_tracks.max(1);
+    pub fn resolve_track_heights(&mut self, tracks: &[crate::model::Track], avail_h: f32) -> Vec<f32> {
+        let n = tracks.len().max(1);
         if self.track_heights.len() != n {
             self.track_heights.resize(n, None);
         }
-        let default_h = (avail_h / n as f32).clamp(TRACK_DEFAULT_MIN_HEIGHT, 520.0);
+        let even_h = avail_h / n as f32;
         self.track_heights
             .iter()
-            .map(|h| h.unwrap_or(default_h).clamp(TRACK_MANUAL_MIN_HEIGHT, 560.0))
+            .enumerate()
+            .map(|(i, h)| {
+                let min_default = if tracks.get(i).map(|t| t.minimal_view).unwrap_or(false) {
+                    TRACK_MINIMAL_HEIGHT
+                } else {
+                    TRACK_DEFAULT_MIN_HEIGHT
+                };
+                let default_h = even_h.clamp(min_default, 520.0);
+                h.unwrap_or(default_h).clamp(TRACK_MANUAL_MIN_HEIGHT, 560.0)
+            })
             .collect()
     }
 
-    pub fn zoom_tracks_vertically(&mut self, num_tracks: usize, avail_h: f32, factor: f32) {
-        let current = self.resolve_track_heights(num_tracks, avail_h);
+    pub fn zoom_tracks_vertically(&mut self, tracks: &[crate::model::Track], avail_h: f32, factor: f32) {
+        let current = self.resolve_track_heights(tracks, avail_h);
         self.track_heights = current
             .into_iter()
             .map(|h| Some((h * factor).clamp(TRACK_MANUAL_MIN_HEIGHT, 560.0)))
@@ -399,20 +430,40 @@ pub fn draw_timeline(
 ) -> Vec<TimelineAction> {
     let mut actions = Vec::new();
     state.sanitize_selected_clips(project);
+    let is_playing = is_playing_or_rec && !is_recording;
+
+    // Resolve deferred Play-mode single-click seek (cancelled immediately if user double-clicked to add a dot!)
+    if !is_playing {
+        state.pending_play_seek = None;
+    } else if let Some((target_s, due_time)) = state.pending_play_seek {
+        let now = ui.input(|i| i.time);
+        if now >= due_time {
+            state.pending_play_seek = None;
+            project.playhead = target_s;
+            actions.push(TimelineAction::Seek(target_s));
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(25));
+        }
+    }
+
     let avail = ui.available_rect_before_wrap();
     let total_w = avail.width().max(400.0);
     let total_h = avail.height().max(260.0);
     let wave_w = (total_w - TRACK_HEADER_WIDTH).max(200.0);
 
     let num_tracks = project.tracks.len().max(1);
-    let bottom_bar_h = if state.stereo_out_minimized {
+    let bottom_bar_h = if !state.show_stereo_out {
+        0.0
+    } else if state.stereo_out_minimized {
         MINIMAP_MINIMIZED_HEIGHT
     } else {
         MINIMAP_HEIGHT
     };
+    let bottom_gap = if state.show_stereo_out { 8.0 } else { 2.0 };
     let tracks_viewport_h =
-        (total_h - RULER_HEIGHT - MARKER_LANE_HEIGHT - bottom_bar_h - 8.0).max(160.0);
-    let resolved_heights = state.resolve_track_heights(num_tracks, tracks_viewport_h);
+        (total_h - RULER_HEIGHT - MARKER_LANE_HEIGHT - bottom_bar_h - bottom_gap).max(160.0);
+    let resolved_heights = state.resolve_track_heights(&project.tracks, tracks_viewport_h);
     let content_tracks_h: f32 = resolved_heights.iter().sum();
     let max_vscroll = (content_tracks_h - tracks_viewport_h).max(0.0);
     state.vertical_scroll_y = state.vertical_scroll_y.clamp(0.0, max_vscroll);
@@ -492,7 +543,7 @@ pub fn draw_timeline(
                 state.zoom_around(anchor, factor, wave_w);
             } else if ay > 0.1 && mods.alt {
                 let factor = if scroll_delta.y > 0.0 { 1.12 } else { 0.89 };
-                state.zoom_tracks_vertically(num_tracks, tracks_viewport_h, factor);
+                state.zoom_tracks_vertically(&project.tracks, tracks_viewport_h, factor);
             } else if ay > 0.1 && mods.shift {
                 state.view_start_sample = (state.view_start_sample
                     - scroll_delta.y as f64 * state.samples_per_px * 1.5)
@@ -688,6 +739,7 @@ pub fn draw_timeline(
             &track_y_bounds,
             rec_for_track,
             is_recording,
+            is_playing,
             &mut actions,
         );
 
@@ -837,36 +889,125 @@ pub fn draw_timeline(
             );
         }
 
-        // Drop indicator when dragging from Clip List
+        // Full-Length Transparent Ghost Clip Preview when dragging from Clip List onto timeline!
         if let Some(clip_list_id) = state.dragging_clip_list_id {
             if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
                 if all_tracks_wave_rect.contains(ptr) {
                     let t_idx = track_at_y(ptr.y);
                     let (ty0, ty1) = track_y_bounds[t_idx];
-                    let drop_rect = Rect::from_min_max(
+                    let drop_sample = state.x_to_sample(ptr.x, wave_left);
+                    let lane_rect = Rect::from_min_max(
                         Pos2::new(wave_left, ty0),
                         Pos2::new(wave_left + wave_w, ty1),
                     )
                     .intersect(all_tracks_wave_rect);
+
+                    // Subtle lane highlight
                     p.rect_filled(
-                        drop_rect,
+                        lane_rect,
                         Rounding::ZERO,
-                        Color32::from_rgba_unmultiplied(80, 175, 255, 35),
+                        Color32::from_rgba_unmultiplied(80, 175, 255, 20),
                     );
+
+                    if let Some(item) = project.clip_list.iter().find(|c| c.id == clip_list_id) {
+                        let clip_len = item.buffer.len() as u64;
+                        let gx0 = state
+                            .sample_to_x(drop_sample, wave_left)
+                            .clamp(wave_left, all_tracks_wave_rect.right());
+                        let gx1 = state
+                            .sample_to_x(drop_sample.saturating_add(clip_len), wave_left)
+                            .clamp(gx0 + 3.0, all_tracks_wave_rect.right());
+                        let ghost_rect = Rect::from_min_max(
+                            Pos2::new(gx0, lane_rect.top() + 1.0),
+                            Pos2::new(gx1, lane_rect.bottom() - 1.0),
+                        );
+                        let ghost_hdr = Rect::from_min_max(
+                            ghost_rect.min,
+                            Pos2::new(ghost_rect.right(), (ghost_rect.top() + 16.0).min(ghost_rect.bottom())),
+                        );
+                        // Semi-transparent clip body & header showing exact duration footprint
+                        p.rect_filled(
+                            ghost_rect,
+                            Rounding::same(2.0),
+                            Color32::from_rgba_unmultiplied(62, 168, 255, 52),
+                        );
+                        p.rect_filled(
+                            ghost_hdr,
+                            Rounding::ZERO,
+                            Color32::from_rgba_unmultiplied(54, 132, 218, 130),
+                        );
+
+                        // Transparent ghost waveform preview inside the drop footprint
+                        let gw_top = ghost_hdr.bottom();
+                        let gw_bot = ghost_rect.bottom();
+                        if gw_bot > gw_top + 6.0 && clip_len > 0 {
+                            let mid_y = 0.5 * (gw_top + gw_bot);
+                            let half_h = (gw_bot - gw_top) * 0.44;
+                            let w_stroke =
+                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(190, 232, 255, 130));
+                            let px0 = gx0.floor() as i32;
+                            let px1 = gx1.ceil() as i32;
+                            for px_i in (px0..=px1).step_by(2) {
+                                let px_f = px_i as f32;
+                                let s0 = state
+                                    .x_to_sample(px_f, wave_left)
+                                    .saturating_sub(drop_sample)
+                                    .min(clip_len) as usize;
+                                let s1 = state
+                                    .x_to_sample(px_f + 2.0, wave_left)
+                                    .saturating_sub(drop_sample)
+                                    .min(clip_len) as usize;
+                                if s1 <= s0 || s0 >= item.buffer.left.len() {
+                                    continue;
+                                }
+                                let pk = item.buffer.peaks.query_range(
+                                    &item.buffer.left,
+                                    item.buffer.right.as_deref(),
+                                    s0,
+                                    s1,
+                                );
+                                let yt = mid_y - pk.max.clamp(-1.0, 1.0) * half_h;
+                                let yb = (mid_y - pk.min.clamp(-1.0, 1.0) * half_h).max(yt + 1.0);
+                                p.line_segment(
+                                    [Pos2::new(px_f + 0.5, yt), Pos2::new(px_f + 0.5, yb)],
+                                    w_stroke,
+                                );
+                            }
+                        }
+
+                        p.rect_stroke(
+                            ghost_rect,
+                            Rounding::same(2.0),
+                            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(125, 220, 255, 220)),
+                        );
+
+                        if ghost_rect.width() > 36.0 {
+                            let dur_s = clip_len as f64 / project.sample_rate.max(1) as f64;
+                            let lbl = format!("{} ({:.2}s)", item.name, dur_s);
+                            p.text(
+                                Pos2::new(ghost_hdr.left() + 5.0, ghost_hdr.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                lbl,
+                                FontId::monospace(9.5),
+                                Color32::from_rgba_unmultiplied(245, 252, 255, 235),
+                            );
+                        }
+                    }
+
+                    // Crisp start insertion line at pointer
                     p.line_segment(
                         [
-                            Pos2::new(ptr.x, drop_rect.top()),
-                            Pos2::new(ptr.x, drop_rect.bottom()),
+                            Pos2::new(ptr.x, lane_rect.top()),
+                            Pos2::new(ptr.x, lane_rect.bottom()),
                         ],
-                        Stroke::new(2.0_f32, Color32::from_rgb(100, 200, 255)),
+                        Stroke::new(2.0_f32, Color32::from_rgb(120, 220, 255)),
                     );
 
                     if ui.input(|i| i.pointer.any_released()) {
-                        let sample = state.x_to_sample(ptr.x, wave_left);
                         actions.push(TimelineAction::DropClipListItem {
                             clip_list_id,
                             track_idx: t_idx,
-                            sample,
+                            sample: drop_sample,
                         });
                         state.dragging_clip_list_id = None;
                     }
@@ -879,21 +1020,24 @@ pub fn draw_timeline(
 
     // -------------------------------------------------------------------------
     // 6. Fixed STEREO OUT Master Bus Strip (left of bottom preview) + Project Minimap
+    //    (Toggleable exclusively via View -> Show STEREO OUT Strip)
     // -------------------------------------------------------------------------
-    let stereo_out_rect = Rect::from_min_size(
-        Pos2::new(origin.x, minimap_rect.top()),
-        Vec2::new(TRACK_HEADER_WIDTH, minimap_rect.height()),
-    );
-    draw_stereo_out_strip(ui, project, state, stereo_out_rect, &mut actions);
-    draw_project_minimap(
-        ui,
-        project,
-        state,
-        minimap_rect,
-        wave_w,
-        is_playing_or_rec,
-        live_recs,
-    );
+    if state.show_stereo_out {
+        let stereo_out_rect = Rect::from_min_size(
+            Pos2::new(origin.x, minimap_rect.top()),
+            Vec2::new(TRACK_HEADER_WIDTH, minimap_rect.height()),
+        );
+        draw_stereo_out_strip(ui, project, state, stereo_out_rect, &mut actions);
+        draw_project_minimap(
+            ui,
+            project,
+            state,
+            minimap_rect,
+            wave_w,
+            is_playing_or_rec,
+            live_recs,
+        );
+    }
 
     // Handle dropped OS files onto specific tracks
     let dropped_files: Vec<std::path::PathBuf> = ui.input(|i| {
@@ -1386,6 +1530,50 @@ fn draw_track_header(
             state.rename_track_just_opened = true;
             ui.close_menu();
         }
+        let sel_targets = project.active_selected_tracks();
+        let mut is_min = sel_targets.iter().all(|&i| project.tracks[i].minimal_view);
+        let min_lbl = if sel_targets.len() > 1 {
+            format!("Minimal View ({} Selected: R/M/S, In, Vol)", sel_targets.len())
+        } else {
+            "Minimal View (R/M/S, Input, Vol)".to_string()
+        };
+        if ui.checkbox(&mut is_min, min_lbl).clicked() {
+            if state.track_heights.len() < project.tracks.len() {
+                state.track_heights.resize(project.tracks.len(), None);
+            }
+            for ti in sel_targets {
+                project.tracks[ti].minimal_view = is_min;
+                state.track_heights[ti] = if is_min {
+                    Some(TRACK_MINIMAL_HEIGHT)
+                } else {
+                    None
+                };
+            }
+            ui.close_menu();
+        }
+        if project.tracks.len() > 1 {
+            let all_min = project.tracks.iter().all(|t| t.minimal_view);
+            if ui
+                .button(if all_min {
+                    "All Tracks: Full View"
+                } else {
+                    "All Tracks: Minimal View"
+                })
+                .clicked()
+            {
+                let target = !all_min;
+                state.track_heights.resize(project.tracks.len(), None);
+                for (i, tr) in project.tracks.iter_mut().enumerate() {
+                    tr.minimal_view = target;
+                    state.track_heights[i] = if target {
+                        Some(TRACK_MINIMAL_HEIGHT)
+                    } else {
+                        None
+                    };
+                }
+                ui.close_menu();
+            }
+        }
         if ui.button("Select All Tracks").clicked() {
             project.select_all_tracks();
             ui.close_menu();
@@ -1460,7 +1648,7 @@ fn draw_track_header(
                 }
             }
         });
-        if ui.button("3-Band EQ...").clicked() {
+        if ui.button("4-Band EQ...").clicked() {
             actions.push(TimelineAction::OpenEq(t_idx));
             ui.close_menu();
         }
@@ -1470,6 +1658,10 @@ fn draw_track_header(
         }
         if ui.button("Soft Limiter / Field Rescue (SLM)...").clicked() {
             actions.push(TimelineAction::OpenSlm(t_idx));
+            ui.close_menu();
+        }
+        if ui.button("Brickwall Limiter (LIM)...").clicked() {
+            actions.push(TimelineAction::OpenLim(t_idx));
             ui.close_menu();
         }
         ui.separator();
@@ -1606,6 +1798,50 @@ fn draw_track_header(
                         state.rename_track_just_opened = true;
                         ui.close_menu();
                     }
+                    let sel_targets = project.active_selected_tracks();
+                    let mut is_min = sel_targets.iter().all(|&i| project.tracks[i].minimal_view);
+                    let min_lbl = if sel_targets.len() > 1 {
+                        format!("Minimal View ({} Selected: R/M/S, In, Vol)", sel_targets.len())
+                    } else {
+                        "Minimal View (R/M/S, Input, Vol)".to_string()
+                    };
+                    if ui.checkbox(&mut is_min, min_lbl).clicked() {
+                        if state.track_heights.len() < project.tracks.len() {
+                            state.track_heights.resize(project.tracks.len(), None);
+                        }
+                        for ti in sel_targets {
+                            project.tracks[ti].minimal_view = is_min;
+                            state.track_heights[ti] = if is_min {
+                                Some(TRACK_MINIMAL_HEIGHT)
+                            } else {
+                                None
+                            };
+                        }
+                        ui.close_menu();
+                    }
+                    if project.tracks.len() > 1 {
+                        let all_min = project.tracks.iter().all(|t| t.minimal_view);
+                        if ui
+                            .button(if all_min {
+                                "All Tracks: Full View"
+                            } else {
+                                "All Tracks: Minimal View"
+                            })
+                            .clicked()
+                        {
+                            let target = !all_min;
+                            state.track_heights.resize(project.tracks.len(), None);
+                            for (i, tr) in project.tracks.iter_mut().enumerate() {
+                                tr.minimal_view = target;
+                                state.track_heights[i] = if target {
+                                    Some(TRACK_MINIMAL_HEIGHT)
+                                } else {
+                                    None
+                                };
+                            }
+                            ui.close_menu();
+                        }
+                    }
                     ui.separator();
                     if ui.button("Select All Tracks").clicked() {
                         project.select_all_tracks();
@@ -1660,7 +1896,7 @@ fn draw_track_header(
                             }
                         }
                     });
-                    if ui.button("3-Band EQ...").clicked() {
+                    if ui.button("4-Band EQ...").clicked() {
                         actions.push(TimelineAction::OpenEq(t_idx));
                         ui.close_menu();
                     }
@@ -1677,9 +1913,12 @@ fn draw_track_header(
             }
         });
 
-        // Row 2: Track DSP strip — EQ, CMP, SLM on their own dedicated row right below track name!
+        let minimal = project.tracks[t_idx].minimal_view;
+
+        // Row 2: Track DSP strip — EQ, CMP, SLM, LIM (hidden in Minimal View)
+        if !minimal {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 3.0;
 
             let eq_on = project.tracks[t_idx].eq.enabled;
             let eq_btn = egui::Button::new(
@@ -1697,10 +1936,10 @@ fn draw_track_header(
             } else {
                 Color32::from_rgb(34, 38, 46)
             })
-            .min_size(Vec2::new(34.0, 18.0));
+            .min_size(Vec2::new(32.0, 18.0));
             let eq_resp = ui
                 .add(eq_btn)
-                .on_hover_text("3-Band Broadcast EQ (100Hz / 1.5kHz / 8kHz) • Right-click to toggle bypass");
+                .on_hover_text("4-Band Broadcast EQ (100Hz / 600Hz / 3.5kHz / 15kHz) • Right-click to toggle bypass");
             if eq_resp.clicked() {
                 actions.push(TimelineAction::OpenEq(t_idx));
             } else if eq_resp.secondary_clicked() {
@@ -1723,7 +1962,7 @@ fn draw_track_header(
             } else {
                 Color32::from_rgb(34, 38, 46)
             })
-            .min_size(Vec2::new(36.0, 18.0));
+            .min_size(Vec2::new(34.0, 18.0));
             let cmp_resp = ui
                 .add(cmp_btn)
                 .on_hover_text("One-Knob Compressor (1:2.4 / 10ms Att / 200ms Rel) • Right-click to toggle bypass");
@@ -1749,7 +1988,7 @@ fn draw_track_header(
             } else {
                 Color32::from_rgb(34, 38, 46)
             })
-            .min_size(Vec2::new(36.0, 18.0));
+            .min_size(Vec2::new(34.0, 18.0));
             let slm_resp = ui
                 .add(slm_btn)
                 .on_hover_text(
@@ -1760,9 +1999,38 @@ fn draw_track_header(
             } else if slm_resp.secondary_clicked() {
                 actions.push(TimelineAction::ToggleSlm(t_idx));
             }
-        });
 
-        // Row 3: R (Multi-track Arm), M (Mute), S (Solo), SYNC buttons
+            let lim_on = project.tracks[t_idx].limiter.is_active();
+            let lim_btn = egui::Button::new(
+                RichText::new("LIM")
+                    .font(FontId::monospace(9.0))
+                    .color(if lim_on {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(185, 195, 210)
+                    })
+                    .strong(),
+            )
+            .fill(if lim_on {
+                Color32::from_rgb(215, 48, 48)
+            } else {
+                Color32::from_rgb(34, 38, 46)
+            })
+            .min_size(Vec2::new(34.0, 18.0));
+            let lim_resp = ui
+                .add(lim_btn)
+                .on_hover_text(
+                    "Track Brickwall Peak Limiter (LIM) • Click to open • Right-click to toggle on/off",
+                );
+            if lim_resp.clicked() {
+                actions.push(TimelineAction::OpenLim(t_idx));
+            } else if lim_resp.secondary_clicked() {
+                actions.push(TimelineAction::ToggleLim(t_idx));
+            }
+        });
+        }
+
+        // Row 3: R (Multi-track Arm), M (Mute), S (Solo), and SYNC (hidden in Minimal View)
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let tr = &mut project.tracks[t_idx];
@@ -1835,6 +2103,7 @@ fn draw_track_header(
                 actions.push(TimelineAction::GraphChanged);
             }
 
+            if !minimal {
             let sync_btn = egui::Button::new(
                 RichText::new("SYNC")
                     .font(FontId::monospace(9.5))
@@ -1857,6 +2126,7 @@ fn draw_track_header(
                 .clicked()
             {
                 tr.sync = !tr.sync;
+            }
             }
         });
 
@@ -2060,6 +2330,69 @@ fn draw_track_header(
             }
         });
 
+        // Row 6 & 7: Per-Track Panning L/R and Reverb/Delay buttons (hidden in Minimal View)
+        if !minimal {
+        let tr = &mut project.tracks[t_idx];
+        ui.horizontal(|ui| {
+            let ptr_dbl = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+            let ptr_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
+            let pan_lbl = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new("PAN")
+                            .font(FontId::monospace(9.0))
+                            .color(Color32::from_rgb(130, 140, 155)),
+                    )
+                    .sense(Sense::click()),
+                )
+                .on_hover_text("Double-click to reset Pan to Center (0)");
+            let sl = ui
+                .add(
+                    egui::Slider::new(&mut tr.pan, -1.0..=1.0)
+                        .show_value(false)
+                        .step_by(0.05),
+                )
+                .on_hover_text("Track Pan L / R (double-click to reset to Center)");
+            let pan_pct = (tr.pan * 100.0).round() as i32;
+            let pan_txt = if pan_pct.abs() < 2 {
+                "  C ".to_string()
+            } else if pan_pct < 0 {
+                format!("L{:>3}", -pan_pct)
+            } else {
+                format!("R{:>3}", pan_pct)
+            };
+            let pan_val = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(pan_txt)
+                            .font(FontId::monospace(9.5))
+                            .color(if pan_pct.abs() < 2 {
+                                Color32::from_rgb(160, 175, 195)
+                            } else {
+                                Color32::from_rgb(130, 215, 255)
+                            }),
+                    )
+                    .sense(Sense::click()),
+                )
+                .on_hover_text("Double-click to reset Pan to Center (0)");
+
+            let sl_rect_dbl = ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+            if sl.double_clicked()
+                || sl_rect_dbl
+                || pan_lbl.double_clicked()
+                || pan_val.double_clicked()
+            {
+                tr.pan = 0.0;
+                actions.push(TimelineAction::GraphChanged);
+            } else if sl.changed() {
+                if tr.pan.abs() < 0.03 {
+                    tr.pan = 0.0;
+                }
+                actions.push(TimelineAction::GraphChanged);
+            }
+        });
+
         // Row 6: Per-Track Reverb (RVB) & Delay (DLY) buttons right below Volume bar!
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -2116,6 +2449,7 @@ fn draw_track_header(
                 actions.push(TimelineAction::ToggleDelay(t_idx));
             }
         });
+        }
     });
 }
 
@@ -2130,6 +2464,7 @@ fn draw_track_canvas(
     track_y_bounds: &[(f32, f32)],
     live_rec: Option<LiveRecPreview<'_>>,
     is_recording: bool,
+    is_playing: bool,
     actions: &mut Vec<TimelineAction>,
 ) {
     let is_focused = project.focused_track == t_idx;
@@ -2226,11 +2561,15 @@ fn draw_track_canvas(
                 Pos2::new(cx1, rect.bottom() - 1.0),
             );
 
-            // Subtle clip block background
+            // Subtle clip block background (dimmed overlay when clip is muted!)
             p.rect_filled(
                 clip_full_rect,
                 Rounding::ZERO,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 7),
+                if clip.muted {
+                    Color32::from_rgba_unmultiplied(12, 14, 18, 120)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 7)
+                },
             );
 
             // Clip header bar (15px) for clip name, selection & dragging
@@ -2240,7 +2579,13 @@ fn draw_track_canvas(
             );
             let is_multi_sel = state.selected_clips.contains(&(t_idx, clip.id));
             let is_clip_sel = state.selected_clip == Some((t_idx, clip.id)) || is_multi_sel;
-            let hdr_fill = if is_clip_sel {
+            let hdr_fill = if clip.muted {
+                if is_clip_sel {
+                    Color32::from_rgb(72, 56, 58)
+                } else {
+                    Color32::from_rgb(38, 34, 38)
+                }
+            } else if is_clip_sel {
                 Color32::from_rgb(48, 104, 182)
             } else {
                 Color32::from_rgb(38, 46, 60)
@@ -2313,13 +2658,31 @@ fn draw_track_canvas(
                 }
             }
 
+            if clip.muted && cx1 - text_x > 36.0 {
+                let m_rect = Rect::from_min_size(
+                    Pos2::new(text_x, hdr_rect.top() + 3.0),
+                    Vec2::new(34.0, hdr_rect.height() - 5.0),
+                );
+                p.rect_filled(m_rect, Rounding::same(2.0), Color32::from_rgb(190, 72, 58));
+                p.text(
+                    m_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "MUTE",
+                    FontId::monospace(8.0),
+                    Color32::WHITE,
+                );
+                text_x = m_rect.right() + 4.0;
+            }
+
             if cx1 - text_x > 16.0 {
                 p.text(
                     Pos2::new(text_x, hdr_rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     &clip.name,
                     FontId::monospace(9.5),
-                    if is_clip_sel {
+                    if clip.muted {
+                        Color32::from_rgb(140, 146, 158)
+                    } else if is_clip_sel {
                         Color32::WHITE
                     } else {
                         Color32::from_rgb(225, 232, 244)
@@ -2350,6 +2713,11 @@ fn draw_track_canvas(
             }
 
             // Render monochrome waveform inside [cx0..cx1]
+            let clip_wave_color = if clip.muted {
+                Color32::from_rgb(86, 94, 108)
+            } else {
+                wave_color
+            };
             let vzoom = state.vertical_zoom;
             if state.samples_per_px < 2.0 {
                 // DEEP ZOOM: Direct sample-to-sample straight polyline (ZERO smoothing — every breath & letter sharp!)
@@ -2373,13 +2741,13 @@ fn draw_track_canvas(
                     pts.push(Pos2::new(x, y));
                 }
                 if pts.len() >= 2 {
-                    p.add(Shape::line(pts.clone(), Stroke::new(1.15_f32, wave_color)));
+                    p.add(Shape::line(pts.clone(), Stroke::new(1.15_f32, clip_wave_color)));
                     if state.samples_per_px < 0.25 {
                         for pt in &pts {
                             p.rect_filled(
                                 Rect::from_center_size(*pt, Vec2::splat(2.5)),
                                 Rounding::ZERO,
-                                wave_color,
+                                clip_wave_color,
                             );
                         }
                     }
@@ -2388,7 +2756,7 @@ fn draw_track_canvas(
                 // NORMAL / ZOOM-OUT: Exact raw min/max peak vertical bar per 1px column!
                 let px_start = cx0.floor() as i32;
                 let px_end = cx1.ceil() as i32;
-                let stroke = Stroke::new(1.0_f32, wave_color);
+                let stroke = Stroke::new(1.0_f32, clip_wave_color);
 
                 for px_i in px_start..=px_end {
                     let px_f = px_i as f32;
@@ -2841,6 +3209,132 @@ fn draw_track_canvas(
     }
 
     // -------------------------------------------------------------------------
+    // Bottom-Left & Bottom-Right Clip Shrink-Resize / Trim Corner Handles!
+    // -------------------------------------------------------------------------
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TrimHit {
+        Start(u64),
+        End(u64),
+    }
+
+    struct ClipTrimGeom {
+        clip_id: u64,
+        left_handle: Pos2,
+        right_handle: Pos2,
+    }
+
+    let trim_geoms: Vec<ClipTrimGeom> = project.tracks[t_idx]
+        .clips
+        .iter()
+        .filter_map(|clip| {
+            let x0 = state.sample_to_x(clip.timeline_start, rect.left());
+            let x1 = state.sample_to_x(clip.timeline_end(), rect.left());
+            if x1 < rect.left() - 12.0 || x0 > rect.right() + 12.0 || (x1 - x0) < 16.0 {
+                return None;
+            }
+            Some(ClipTrimGeom {
+                clip_id: clip.id,
+                left_handle: Pos2::new(x0 + 6.0, wave_bot - 6.0),
+                right_handle: Pos2::new(x1 - 6.0, wave_bot - 6.0),
+            })
+        })
+        .collect();
+
+    const TRIM_HANDLE_HIT_RADIUS: f32 = 11.0;
+    let find_trim_hit = |query: Pos2| -> Option<TrimHit> {
+        let mut best: Option<(TrimHit, f32)> = None;
+        for g in &trim_geoms {
+            if g.left_handle.x >= rect.left() - 8.0 && g.left_handle.x <= rect.right() + 8.0 {
+                let d = query.distance(g.left_handle);
+                if d <= TRIM_HANDLE_HIT_RADIUS && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                    best = Some((TrimHit::Start(g.clip_id), d));
+                }
+            }
+            if g.right_handle.x >= rect.left() - 8.0 && g.right_handle.x <= rect.right() + 8.0 {
+                let d = query.distance(g.right_handle);
+                if d <= TRIM_HANDLE_HIT_RADIUS && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                    best = Some((TrimHit::End(g.clip_id), d));
+                }
+            }
+        }
+        best.map(|(h, _)| h)
+    };
+
+    let hovered_trim = pointer_pos.and_then(&find_trim_hit);
+
+    for g in &trim_geoms {
+        let hov_l = hovered_trim == Some(TrimHit::Start(g.clip_id))
+            || matches!(state.drag_mode, DragMode::TrimClipStart { track, clip_id } if track == t_idx && clip_id == g.clip_id);
+        let hov_r = hovered_trim == Some(TrimHit::End(g.clip_id))
+            || matches!(state.drag_mode, DragMode::TrimClipEnd { track, clip_id } if track == t_idx && clip_id == g.clip_id);
+
+        // Bottom-left trim corner bracket/wedge
+        if g.left_handle.x >= rect.left() - 6.0 && g.left_handle.x <= rect.right() + 6.0 {
+            let c = g.left_handle;
+            let sz = if hov_l { 5.8 } else { 4.4 };
+            if hov_l {
+                p.circle_filled(c, 10.0, Color32::from_rgba_unmultiplied(72, 215, 255, 58));
+            }
+            let fill = if hov_l {
+                Color32::from_rgb(100, 232, 255)
+            } else {
+                Color32::from_rgb(140, 200, 235)
+            };
+            // Bottom-left right-triangle pointing into clip (clear visual trim handle!)
+            p.add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - sz, c.y + sz),
+                    Pos2::new(c.x + sz, c.y + sz),
+                    Pos2::new(c.x - sz, c.y - sz),
+                ],
+                fill,
+                Stroke::new(1.0_f32, Color32::from_rgb(14, 18, 26)),
+            ));
+            if hov_l {
+                p.text(
+                    Pos2::new(c.x + 9.0, c.y - 2.0),
+                    egui::Align2::LEFT_CENTER,
+                    "Trim Start ◄►",
+                    FontId::monospace(9.0),
+                    Color32::from_rgb(130, 235, 255),
+                );
+            }
+        }
+
+        // Bottom-right trim corner bracket/wedge
+        if g.right_handle.x >= rect.left() - 6.0 && g.right_handle.x <= rect.right() + 6.0 {
+            let c = g.right_handle;
+            let sz = if hov_r { 5.8 } else { 4.4 };
+            if hov_r {
+                p.circle_filled(c, 10.0, Color32::from_rgba_unmultiplied(72, 215, 255, 58));
+            }
+            let fill = if hov_r {
+                Color32::from_rgb(100, 232, 255)
+            } else {
+                Color32::from_rgb(140, 200, 235)
+            };
+            p.add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - sz, c.y + sz),
+                    Pos2::new(c.x + sz, c.y + sz),
+                    Pos2::new(c.x + sz, c.y - sz),
+                ],
+                fill,
+                Stroke::new(1.0_f32, Color32::from_rgb(14, 18, 26)),
+            ));
+            if hov_r {
+                p.text(
+                    Pos2::new(c.x - 9.0, c.y - 2.0),
+                    egui::Align2::RIGHT_CENTER,
+                    "◄► Trim End",
+                    FontId::monospace(9.0),
+                    Color32::from_rgb(130, 235, 255),
+                );
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Pro Tools-Style Volume Automation Line + Breakpoint Dots (ABSOLUTE HIT PRIORITY!)
     // -------------------------------------------------------------------------
     const AUTO_POINT_HIT_RADIUS: f32 = 13.0;
@@ -3046,7 +3540,7 @@ fn draw_track_canvas(
 
     let mods = ui.input(|i| i.modifiers);
 
-    // Visual cursor feedback (automation point > fade handle/curve > clip drag!)
+    // Visual cursor feedback (automation point > fade handle/curve > trim corner > clip drag!)
     if hovered_auto_point.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     } else if let Some(fh) = hovered_fade {
@@ -3058,6 +3552,8 @@ fn draw_track_canvas(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
         }
+    } else if hovered_trim.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     } else if let Some(pos) = pointer_pos {
         let over_clip_hdr = clip_header_rects.iter().any(|(_, hdr, _, _, _)| hdr.contains(pos));
         let over_clip_shift =
@@ -3067,16 +3563,58 @@ fn draw_track_canvas(
         }
     }
 
-    // Check press_origin FIRST so fast drags/clicks never slip off an automation dot or fade handle!
+    // Check press_origin FIRST so fast drags/clicks never slip off an automation dot, fade, or trim handle!
     let press_auto_point = press_origin
         .or_else(|| resp.interact_pointer_pos())
         .and_then(&find_nearest_auto_point);
     let press_fade_hit = press_origin
         .or_else(|| resp.interact_pointer_pos())
         .and_then(&find_fade_hit);
+    let press_trim_hit = press_origin
+        .or_else(|| resp.interact_pointer_pos())
+        .and_then(&find_trim_hit);
+
+    // IMMEDIATE modifier-click actions on automation dots (fires on pointer press BEFORE drag can steal it,
+    // fixing Windows Alt / AltGr + click delete AND enabling Control/Ctrl + click reset to 0.0 dB!):
+    let mut handled_auto_mod_press = false;
+    let primary_just_pressed = ui.input(|i| i.pointer.primary_pressed());
+    if primary_just_pressed
+        && state.show_automation
+        && (mods.alt || mods.ctrl)
+        && pointer_pos.map(|p| clip_rect.contains(p)).unwrap_or(false)
+    {
+        if let Some(pidx) = pointer_pos.and_then(&find_nearest_auto_point) {
+            state.pending_play_seek = None;
+            state.drag_mode = DragMode::None;
+            project.focused_track = t_idx;
+            if mods.alt {
+                // Alt / AltGr (Windows) or Option (macOS) + Click on dot -> delete dot immediately!
+                project.push_undo();
+                project.tracks[t_idx].automation.remove_point_index(pidx);
+                state.selected_auto_points = None;
+                actions.push(TimelineAction::GraphChanged);
+                handled_auto_mod_press = true;
+            } else if mods.ctrl {
+                // Control (macOS) / Ctrl (Windows) + Click on dot -> reset dot cleanly to 0.0 dB!
+                if let Some(ap) = project.tracks[t_idx].automation.points.get(pidx) {
+                    if ap.db.abs() > 0.005 {
+                        project.push_undo();
+                        project.tracks[t_idx].automation.points[pidx].db = 0.0;
+                        actions.push(TimelineAction::GraphChanged);
+                    }
+                }
+                state.selected_auto_points = Some((t_idx, vec![pidx]));
+                handled_auto_mod_press = true;
+            }
+        }
+    }
 
     // Double-click: delete auto dot, reset fade handle/curve, or add automation point!
-    if resp.double_clicked() {
+    // Cancels any deferred Play-mode seek so Playhead keeps rolling smoothly without jumping back!
+    if handled_auto_mod_press {
+        // Already handled immediately on press above
+    } else if resp.double_clicked() {
+        state.pending_play_seek = None;
         if let Some(pos) = resp.interact_pointer_pos() {
             if !project.is_track_selected(t_idx) {
                 project.select_only_track(t_idx);
@@ -3101,6 +3639,7 @@ fn draw_track_canvas(
                                 {
                                     cm.fade_in_samples = 0;
                                     cm.fade_in_curve = 0.0;
+                                    cm.auto_fade_in = false;
                                 }
                                 actions.push(TimelineAction::GraphChanged);
                             }
@@ -3115,6 +3654,7 @@ fn draw_track_canvas(
                                 {
                                     cm.fade_out_samples = 0;
                                     cm.fade_out_curve = 0.0;
+                                    cm.auto_fade_out = false;
                                 }
                                 actions.push(TimelineAction::GraphChanged);
                             }
@@ -3148,28 +3688,40 @@ fn draw_track_canvas(
                 actions.push(TimelineAction::GraphChanged);
             }
         }
-    } else if resp.clicked() && (mods.command || mods.ctrl) && state.show_automation {
+    } else if resp.clicked() && (mods.command || mods.ctrl) && !mods.alt && state.show_automation {
         if let Some(pos) = resp.interact_pointer_pos() {
             project.focused_track = t_idx;
             if let Some(pidx) = press_auto_point {
-                // Cmd/Ctrl+Click on an automation dot toggles it in/out of selection!
-                match &mut state.selected_auto_points {
-                    Some((st, idxs)) if *st == t_idx => {
-                        if let Some(p) = idxs.iter().position(|&i| i == pidx) {
-                            idxs.remove(p);
-                            if idxs.is_empty() {
-                                state.selected_auto_points = None;
-                            }
-                        } else {
-                            idxs.push(pidx);
+                if mods.ctrl {
+                    // Control (macOS) / Ctrl (Windows) + Click on dot -> 0.0 dB (fallback if press missed)
+                    if let Some(ap) = project.tracks[t_idx].automation.points.get(pidx) {
+                        if ap.db.abs() > 0.005 {
+                            project.push_undo();
+                            project.tracks[t_idx].automation.points[pidx].db = 0.0;
+                            actions.push(TimelineAction::GraphChanged);
                         }
                     }
-                    _ => {
-                        state.selected_auto_points = Some((t_idx, vec![pidx]));
+                    state.selected_auto_points = Some((t_idx, vec![pidx]));
+                } else {
+                    // Cmd+Click on macOS toggles dot in multi-selection
+                    match &mut state.selected_auto_points {
+                        Some((st, idxs)) if *st == t_idx => {
+                            if let Some(p) = idxs.iter().position(|&i| i == pidx) {
+                                idxs.remove(p);
+                                if idxs.is_empty() {
+                                    state.selected_auto_points = None;
+                                }
+                            } else {
+                                idxs.push(pidx);
+                            }
+                        }
+                        _ => {
+                            state.selected_auto_points = Some((t_idx, vec![pidx]));
+                        }
                     }
                 }
             } else {
-                // Cmd/Ctrl+Click on empty automation line adds a point
+                // Cmd/Ctrl+Click on empty automation line adds a point without moving Playhead
                 let s = state.x_to_sample(pos.x, rect.left());
                 let db = y_to_db(pos.y, rect);
                 project.push_undo();
@@ -3182,6 +3734,7 @@ fn draw_track_canvas(
         if let Some(pos) = resp.interact_pointer_pos() {
             // ABSOLUTE PRIORITY: clicking inside an automation point NEVER moves Playhead or Selection!
             if let Some(pidx) = press_auto_point {
+                state.pending_play_seek = None;
                 project.focused_track = t_idx;
                 if mods.alt {
                     project.push_undo();
@@ -3200,8 +3753,9 @@ fn draw_track_canvas(
                     }
                 }
                 // Plain click on automation point keeps Playhead & Selection untouched!
-            } else if press_fade_hit.is_some() {
-                // Clicking a clip fade handle or curve focuses track without moving Playhead/Selection!
+            } else if press_fade_hit.is_some() || press_trim_hit.is_some() {
+                // Clicking a clip fade or bottom trim handle focuses track without moving Playhead/Selection!
+                state.pending_play_seek = None;
                 project.focused_track = t_idx;
             } else if mods.alt {
                 // Alt (PC) / Option (Mac) + Click on any clip toggles multi-clip selection across tracks for Clip Groups!
@@ -3306,57 +3860,68 @@ fn draw_track_canvas(
                 project.select_track_range(project.focused_track, t_idx);
             } else {
                 // Plain click away from dots focuses track, clears auto-point & multi-clip selection,
-                // and moves Playhead (except while recording, so live recording never desyncs!)
+                // and moves Playhead (while playing, defers seek briefly so double-clicking to add a
+                // volume automation dot NEVER interrupts or jumps the rolling Playhead!)
                 state.selected_auto_points = None;
                 project.select_only_track(t_idx);
                 state.selected_clip = None;
                 state.selected_clips.clear();
                 if !is_recording {
                     let s = state.x_to_sample(pos.x, rect.left());
-                    project.playhead = s;
-                    actions.push(TimelineAction::Seek(s));
+                    if is_playing && state.show_automation {
+                        state.pending_play_seek = Some((s, ui.input(|i| i.time) + 0.24));
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(25));
+                    } else {
+                        project.playhead = s;
+                        actions.push(TimelineAction::Seek(s));
+                    }
                 }
             }
         }
     }
 
-    if resp.drag_started() {
+    if !handled_auto_mod_press && resp.drag_started() {
+        state.pending_play_seek = None;
         if let Some(pos) = press_origin.or_else(|| resp.interact_pointer_pos()) {
             state.undo_pushed_for_drag = false;
 
-            // ABSOLUTE PRIORITY: dragging from an automation point ALWAYS moves the point (or selected group)!
+            // ABSOLUTE PRIORITY: dragging from an automation point ALWAYS moves the point (or selected group),
+            // EXCEPT when Alt/Ctrl is held (those are instant delete / 0dB reset clicks)!
             if let Some(pidx) = press_auto_point {
-                project.focused_track = t_idx;
-                let in_multi_group = state
-                    .selected_auto_points
-                    .as_ref()
-                    .map(|(st, idxs)| *st == t_idx && idxs.len() > 1 && idxs.contains(&pidx))
-                    .unwrap_or(false);
-                if in_multi_group {
-                    let idxs = state.selected_auto_points.as_ref().unwrap().1.clone();
-                    state.auto_group_drag_orig = idxs
-                        .iter()
-                        .filter_map(|&i| {
-                            project.tracks[t_idx]
-                                .automation
-                                .points
-                                .get(i)
-                                .map(|ap| (i, ap.sample, ap.db))
-                        })
-                        .collect();
-                    let anchor_s = state.x_to_sample(pos.x, rect.left()) as i64;
-                    let anchor_db = y_to_db(pos.y, rect);
-                    state.drag_mode = DragMode::MoveAutoPointsGroup {
-                        track: t_idx,
-                        anchor_sample: anchor_s,
-                        anchor_db,
-                    };
-                } else {
-                    state.selected_auto_points = Some((t_idx, vec![pidx]));
-                    state.drag_mode = DragMode::MoveAutoPoint {
-                        track: t_idx,
-                        point_idx: pidx,
-                    };
+                if !mods.alt && !mods.ctrl {
+                    project.focused_track = t_idx;
+                    let in_multi_group = state
+                        .selected_auto_points
+                        .as_ref()
+                        .map(|(st, idxs)| *st == t_idx && idxs.len() > 1 && idxs.contains(&pidx))
+                        .unwrap_or(false);
+                    if in_multi_group {
+                        let idxs = state.selected_auto_points.as_ref().unwrap().1.clone();
+                        state.auto_group_drag_orig = idxs
+                            .iter()
+                            .filter_map(|&i| {
+                                project.tracks[t_idx]
+                                    .automation
+                                    .points
+                                    .get(i)
+                                    .map(|ap| (i, ap.sample, ap.db))
+                            })
+                            .collect();
+                        let anchor_s = state.x_to_sample(pos.x, rect.left()) as i64;
+                        let anchor_db = y_to_db(pos.y, rect);
+                        state.drag_mode = DragMode::MoveAutoPointsGroup {
+                            track: t_idx,
+                            anchor_sample: anchor_s,
+                            anchor_db,
+                        };
+                    } else {
+                        state.selected_auto_points = Some((t_idx, vec![pidx]));
+                        state.drag_mode = DragMode::MoveAutoPoint {
+                            track: t_idx,
+                            point_idx: pidx,
+                        };
+                    }
                 }
             } else if let Some(fh) = press_fade_hit {
                 project.focused_track = t_idx;
@@ -3400,6 +3965,25 @@ fn draw_track_canvas(
                             clip_id: cid,
                             start_y: pos.y,
                             start_curve,
+                        };
+                    }
+                }
+            } else if let Some(th) = press_trim_hit {
+                project.focused_track = t_idx;
+                state.selected_auto_points = None;
+                match th {
+                    TrimHit::Start(cid) => {
+                        state.selected_clip = Some((t_idx, cid));
+                        state.drag_mode = DragMode::TrimClipStart {
+                            track: t_idx,
+                            clip_id: cid,
+                        };
+                    }
+                    TrimHit::End(cid) => {
+                        state.selected_clip = Some((t_idx, cid));
+                        state.drag_mode = DragMode::TrimClipEnd {
+                            track: t_idx,
+                            clip_id: cid,
                         };
                     }
                 }
@@ -3646,6 +4230,26 @@ fn draw_track_canvas(
                     if let Some(c) = project.tracks[t_idx].clips.iter_mut().find(|c| c.id == clip_id) {
                         c.fade_out_curve = new_c;
                     }
+                    actions.push(TimelineAction::GraphChanged);
+                }
+                DragMode::TrimClipStart { track, clip_id } if track == t_idx => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    if !state.undo_pushed_for_drag {
+                        project.push_undo();
+                        state.undo_pushed_for_drag = true;
+                    }
+                    let cur_s = state.x_to_sample(pos.x, rect.left());
+                    project.trim_clip_start_no_undo(t_idx, clip_id, cur_s);
+                    actions.push(TimelineAction::GraphChanged);
+                }
+                DragMode::TrimClipEnd { track, clip_id } if track == t_idx => {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    if !state.undo_pushed_for_drag {
+                        project.push_undo();
+                        state.undo_pushed_for_drag = true;
+                    }
+                    let cur_s = state.x_to_sample(pos.x, rect.left());
+                    project.trim_clip_end_no_undo(t_idx, clip_id, cur_s);
                     actions.push(TimelineAction::GraphChanged);
                 }
                 DragMode::SelectRange {
@@ -4066,11 +4670,39 @@ fn draw_track_canvas(
                     }
                 }
             });
+            let is_clip_muted = project.tracks[t_idx]
+                .clips
+                .iter()
+                .find(|c| c.id == cid)
+                .map(|c| c.muted)
+                .unwrap_or(false);
+            let mute_lbl = if clip_gid.is_some() {
+                if is_clip_muted {
+                    "Unmute Clip Group (⌥M / Alt+M)"
+                } else {
+                    "Mute Clip Group (⌥M / Alt+M)"
+                }
+            } else if is_clip_muted {
+                "Unmute Clip (⌥M / Alt+M)"
+            } else {
+                "Mute Clip (⌥M / Alt+M)"
+            };
+            if ui.button(mute_lbl).clicked() {
+                actions.push(TimelineAction::ToggleMuteClip {
+                    track_idx: t_idx,
+                    clip_id: cid,
+                });
+                ui.close_menu();
+            }
             if ui.button("Duplicate Clip (⌥/Alt+Drag)").clicked() {
                 actions.push(TimelineAction::DuplicateClip {
                     track_idx: t_idx,
                     clip_id: cid,
                 });
+                ui.close_menu();
+            }
+            if ui.button("Split Clip at Playhead (S)").clicked() {
+                actions.push(TimelineAction::SplitClipAtPlayhead);
                 ui.close_menu();
             }
             ui.separator();
@@ -4391,7 +5023,7 @@ fn draw_stereo_out_strip(
                 .min_size(Vec2::new(21.0, 16.0));
                 if ui
                     .add(eq_btn)
-                    .on_hover_text("Stereo Out 3-Band Broadcast EQ")
+                    .on_hover_text("Stereo Out 4-Band Broadcast EQ (100Hz / 600Hz / 3.5kHz / 15kHz)")
                     .clicked()
                 {
                     actions.push(TimelineAction::OpenMasterEq);

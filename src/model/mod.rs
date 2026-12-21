@@ -1,8 +1,8 @@
 pub mod project;
 
 use crate::dsp::{
-    TrackCompSettings, TrackDelaySettings, TrackEqSettings, TrackReverbSettings,
-    TrackSoftLimiterSettings,
+    MasterLimiterSettings, TrackCompSettings, TrackDelaySettings, TrackEqSettings,
+    TrackReverbSettings, TrackSoftLimiterSettings,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -612,6 +612,8 @@ pub struct TrackClip {
     pub auto_fade_out: bool,
     /// Optional Clip Group ID synchronizing move/delete/duplicate across multiple clips & tracks.
     pub group_id: Option<u64>,
+    /// Non-destructive per-clip mute (`Option+M` macOS / `Alt+M` Windows).
+    pub muted: bool,
 }
 
 impl TrackClip {
@@ -640,7 +642,7 @@ impl TrackClip {
 
     #[inline]
     pub fn sample_lr_at_timeline(&self, timeline_pos: u64) -> Option<(f32, f32)> {
-        if timeline_pos < self.timeline_start || timeline_pos >= self.timeline_end() {
+        if self.muted || timeline_pos < self.timeline_start || timeline_pos >= self.timeline_end() {
             return None;
         }
         let rel = timeline_pos - self.timeline_start;
@@ -655,6 +657,19 @@ impl TrackClip {
 }
 
 /// One of the 4 QEP tracks.
+/// Smooth broadcast balance pan gains `(left_gain, right_gain)` for `pan` in `-1.0..=1.0`.
+/// Unity `(1.0, 1.0)` at exact center (`0.0`), smooth cosine attenuation on the opposite channel.
+#[inline]
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    let p = pan.clamp(-1.0, 1.0);
+    if p.abs() < 1e-4 {
+        return (1.0, 1.0);
+    }
+    let l = (p.max(0.0) * std::f32::consts::FRAC_PI_2).cos();
+    let r = ((-p).max(0.0) * std::f32::consts::FRAC_PI_2).cos();
+    (l, r)
+}
+
 #[derive(Clone, Debug)]
 pub struct Track {
     #[allow(dead_code)]
@@ -663,6 +678,8 @@ pub struct Track {
     pub clips: Vec<TrackClip>,
     pub automation: AutomationCurve,
     pub volume_db: f32,
+    /// Per-track stereo pan (`-1.0` = L100, `0.0` = Center, `+1.0` = R100).
+    pub pan: f32,
     pub mute: bool,
     pub solo: bool,
     pub arm: bool,
@@ -673,16 +690,20 @@ pub struct Track {
     pub input_stereo: bool,
     /// `true` = Capture system/PC output loopback (excluding OBAE's own playback), always Stereo.
     pub input_loopback: bool,
-    /// Per-track 3-Band Broadcast EQ.
+    /// Per-track 4-Band Broadcast EQ.
     pub eq: TrackEqSettings,
     /// Per-track One-Knob Compressor (1:2.4, 10ms attack, 200ms release).
     pub comp: TrackCompSettings,
     /// Per-track Broadcast Field-Recording Soft Limiter (SLM).
     pub slm: TrackSoftLimiterSettings,
+    /// Per-track Broadcast Brickwall Limiter (LIM).
+    pub limiter: MasterLimiterSettings,
     /// Per-track Broadcast Stereo Reverb (RVB).
     pub reverb: TrackReverbSettings,
     /// Per-track Broadcast Stereo Delay (DLY).
     pub delay: TrackDelaySettings,
+    /// Compact header mode showing only Track Name, R/M/S, Input, and Volume.
+    pub minimal_view: bool,
 }
 
 impl Track {
@@ -693,6 +714,7 @@ impl Track {
             clips: Vec::new(),
             automation: AutomationCurve::new(),
             volume_db: 0.0,
+            pan: 0.0,
             mute: false,
             solo: false,
             arm: false, // Unarmed by default so Input Meter stays silent until a track is armed
@@ -703,8 +725,10 @@ impl Track {
             eq: TrackEqSettings::default(),
             comp: TrackCompSettings::default(),
             slm: TrackSoftLimiterSettings::default(),
+            limiter: MasterLimiterSettings::default(),
             reverb: TrackReverbSettings::default(),
             delay: TrackDelaySettings::default(),
+            minimal_view: false,
         }
     }
 

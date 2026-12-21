@@ -14,6 +14,7 @@ use crate::model::{
 use crate::ui::channel_strip::{
     draw_comp_window, draw_delay_window, draw_eq_window, draw_master_comp_window,
     draw_master_eq_window, draw_master_limiter_window, draw_reverb_window, draw_slm_window,
+    draw_track_limiter_window,
 };
 use crate::ui::clip_list::{draw_clip_list_panel, ClipListAction, ClipListUiState};
 use crate::ui::clocks::{
@@ -101,10 +102,11 @@ pub struct ObaeApp {
     user_guide_section: usize,
     export_options: ExportOptions,
     pending_export: Option<ExportTarget>,
-    /// Separate compact windows for per-track 3-Band EQ, 1:2.4 Comp, Soft Limiter (SLM), Reverb (RVB), and Delay (DLY).
+    /// Separate compact windows for per-track 4-Band EQ, 1:2.4 Comp, Soft Limiter (SLM), Brickwall Limiter (LIM), Reverb (RVB), and Delay (DLY).
     open_eq_track: Option<usize>,
     open_comp_track: Option<usize>,
     open_slm_track: Option<usize>,
+    open_lim_track: Option<usize>,
     open_rvb_track: Option<usize>,
     open_dly_track: Option<usize>,
     /// Separate compact windows for Stereo Out (Master Bus) EQ, Comp, and Broadcast Limiter.
@@ -198,6 +200,7 @@ impl ObaeApp {
             open_eq_track: None,
             open_comp_track: None,
             open_slm_track: None,
+            open_lim_track: None,
             open_rvb_track: None,
             open_dly_track: None,
             open_master_eq: false,
@@ -1717,6 +1720,55 @@ impl ObaeApp {
                     self.set_status("Pasted at Playhead");
                 }
             }
+            QepShortcut::SplitClipAtPlayhead => {
+                if self.is_recording_active() {
+                    self.set_status("● Recording locked — press Space to stop");
+                } else {
+                    let n = self.project.split_clips_at_playhead();
+                    if n > 0 {
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Split {} clip(s) at Playhead ({})",
+                            n,
+                            format_timecode_full(self.project.playhead, self.project.sample_rate)
+                        ));
+                    } else {
+                        self.set_status("No clip under Playhead to split (S)");
+                    }
+                }
+            }
+            QepShortcut::MuteSelectedClips => {
+                self.timeline.sanitize_selected_clips(&self.project);
+                let targets: Vec<(usize, u64)> = if !self.timeline.selected_clips.is_empty() {
+                    self.timeline.selected_clips.clone()
+                } else if let Some(sc) = self.timeline.selected_clip {
+                    vec![sc]
+                } else {
+                    // Fallback: clip(s) under Playhead on selected track(s)
+                    let ph = self.project.playhead;
+                    let mut found = Vec::new();
+                    for ti in self.project.active_selected_tracks() {
+                        if let Some(c) = self.project.tracks[ti]
+                            .clips
+                            .iter()
+                            .find(|c| ph >= c.timeline_start && ph < c.timeline_end())
+                        {
+                            found.push((ti, c.id));
+                        }
+                    }
+                    found
+                };
+                if let Some(muted) = self.project.toggle_mute_clips(&targets) {
+                    self.sync_graph();
+                    self.set_status(if muted {
+                        "Muted clip(s) (⌥M / Alt+M)"
+                    } else {
+                        "Unmuted clip(s) (⌥M / Alt+M)"
+                    });
+                } else {
+                    self.set_status("Select a clip (or place Playhead on a clip) to Mute/Unmute");
+                }
+            }
             QepShortcut::RippleDelete => {
                 // 1) If automation points were box-selected with Cmd/Ctrl+Drag, Backspace deletes them!
                 let deleted_auto = self.timeline.delete_selected_auto_points(&mut self.project);
@@ -1819,14 +1871,35 @@ impl ObaeApp {
                 self.set_status(format!("Inserted {:.1}s silence at Playhead", secs));
             }
 
-            // Project File
+            // Project File (New Project preserves all clips currently in the Clip List!)
             QepShortcut::NewProject => {
                 self.stop_all();
                 let sr = self.project.sample_rate;
+                let kept_clips = std::mem::take(&mut self.project.clip_list);
+                let kept_sel = self.project.selected_clip_list_id;
+                let kept_count = kept_clips.len();
                 self.project = Project::new(sr);
+                self.project.restore_clip_list(kept_clips, kept_sel);
+                self.clip_list_ui.sanitize(&self.project);
+                self.open_eq_track = None;
+                self.open_comp_track = None;
+                self.open_slm_track = None;
+                self.open_lim_track = None;
+                self.open_rvb_track = None;
+                self.open_dly_track = None;
+                self.timeline.selected_clip = None;
+                self.timeline.selected_clips.clear();
+                self.timeline.selected_auto_points = None;
                 self.timeline.reset_track_heights();
                 self.sync_graph();
-                self.set_status("New empty project (2 tracks, add up to 16)");
+                if kept_count > 0 {
+                    self.set_status(format!(
+                        "New project (kept {} clip(s) in Clip List)",
+                        kept_count
+                    ));
+                } else {
+                    self.set_status("New empty project (2 tracks, add up to 16)");
+                }
             }
             QepShortcut::OpenProject => self.open_project_dialog(),
             QepShortcut::SaveProject => {
@@ -2098,6 +2171,10 @@ impl eframe::App for ObaeApp {
                         ui.close_menu();
                     }
                     ui.separator();
+                    if ui.button("Split Clip at Playhead (S)").clicked() {
+                        self.handle_shortcut(QepShortcut::SplitClipAtPlayhead);
+                        ui.close_menu();
+                    }
                     if ui.button("Delete Selection / Ripple (⌫ / ⌘⌫)").clicked() {
                         self.handle_shortcut(QepShortcut::RippleDelete);
                         ui.close_menu();
@@ -2225,6 +2302,7 @@ impl eframe::App for ObaeApp {
                             self.open_eq_track = None;
                             self.open_comp_track = None;
                             self.open_slm_track = None;
+                            self.open_lim_track = None;
                             self.open_rvb_track = None;
                             self.open_dly_track = None;
                             self.timeline.reset_track_heights();
@@ -2242,7 +2320,7 @@ impl eframe::App for ObaeApp {
                         self.timeline.reset_track_heights();
                         ui.close_menu();
                     }
-                    if ui.button("3-Band EQ (Focused Track)...").clicked() {
+                    if ui.button("4-Band EQ (Focused Track)...").clicked() {
                         self.open_eq_track = Some(self.project.focused_track);
                         ui.close_menu();
                     }
@@ -2257,6 +2335,10 @@ impl eframe::App for ObaeApp {
                             self.sync_graph();
                         }
                         self.open_slm_track = Some(t);
+                        ui.close_menu();
+                    }
+                    if ui.button("Brickwall Limiter (LIM, Focused Track)...").clicked() {
+                        self.open_lim_track = Some(self.project.focused_track);
                         ui.close_menu();
                     }
                     if ui.button("Stereo Reverb (RVB)...").clicked() {
@@ -2371,9 +2453,13 @@ impl eframe::App for ObaeApp {
 
                 ui.menu_button("View", |ui| {
                     ui.checkbox(&mut self.show_clip_list, "Show Clip List");
-                    ui.checkbox(
-                        &mut self.timeline.stereo_out_minimized,
-                        "Minimize STEREO OUT (Single Row)",
+                    ui.checkbox(&mut self.timeline.show_stereo_out, "Show STEREO OUT Strip");
+                    ui.add_enabled(
+                        self.timeline.show_stereo_out,
+                        egui::Checkbox::new(
+                            &mut self.timeline.stereo_out_minimized,
+                            "Minimize STEREO OUT (Single Row)",
+                        ),
                     );
                     ui.checkbox(&mut self.timeline.show_automation, "Show Volume Automation");
                     let mut follow = self.timeline.follow_playhead;
@@ -3343,6 +3429,7 @@ impl eframe::App for ObaeApp {
                         self.open_eq_track = None;
                         self.open_comp_track = None;
                         self.open_slm_track = None;
+                        self.open_lim_track = None;
                         self.open_rvb_track = None;
                         self.open_dly_track = None;
                         self.timeline.reset_track_heights();
@@ -3360,6 +3447,7 @@ impl eframe::App for ObaeApp {
                         self.open_eq_track = None;
                         self.open_comp_track = None;
                         self.open_slm_track = None;
+                        self.open_lim_track = None;
                         self.open_rvb_track = None;
                         self.open_dly_track = None;
                         self.timeline.reset_track_heights();
@@ -3386,7 +3474,7 @@ impl eframe::App for ObaeApp {
                         self.project.modified = true;
                         self.sync_graph();
                         self.set_status(format!(
-                            "Track {} 3-Band EQ: {}",
+                            "Track {} 4-Band EQ: {}",
                             t_idx + 1,
                             if on { "ON" } else { "Bypassed" }
                         ));
@@ -3444,6 +3532,29 @@ impl eframe::App for ObaeApp {
                         self.sync_graph();
                         self.set_status(format!(
                             "Track {} Soft Limiter (SLM): {}",
+                            t_idx + 1,
+                            if on { "ON" } else { "Bypassed" }
+                        ));
+                    }
+                }
+                TimelineAction::OpenLim(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        if self.open_lim_track == Some(t_idx) {
+                            self.open_lim_track = None;
+                        } else {
+                            self.open_lim_track = Some(t_idx);
+                        }
+                    }
+                }
+                TimelineAction::ToggleLim(t_idx) => {
+                    if t_idx < self.project.tracks.len() {
+                        let tr = &mut self.project.tracks[t_idx];
+                        tr.limiter.enabled = !tr.limiter.enabled;
+                        let on = tr.limiter.enabled;
+                        self.project.modified = true;
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Track {} Brickwall Limiter (LIM): {}",
                             t_idx + 1,
                             if on { "ON" } else { "Bypassed" }
                         ));
@@ -3527,6 +3638,9 @@ impl eframe::App for ObaeApp {
                     }
                 }
                 TimelineAction::RippleDelete => self.handle_shortcut(QepShortcut::RippleDelete),
+                TimelineAction::SplitClipAtPlayhead => {
+                    self.handle_shortcut(QepShortcut::SplitClipAtPlayhead)
+                }
                 TimelineAction::Erase => self.handle_shortcut(QepShortcut::Erase),
                 TimelineAction::CropBoth => self.handle_shortcut(QepShortcut::CropBoth),
                 TimelineAction::Cut => self.handle_shortcut(QepShortcut::Cut),
@@ -3541,6 +3655,16 @@ impl eframe::App for ObaeApp {
                     if self.project.duplicate_clip(track_idx, clip_id) {
                         self.sync_graph();
                         self.set_status("Duplicated clip");
+                    }
+                }
+                TimelineAction::ToggleMuteClip { track_idx, clip_id } => {
+                    if let Some(muted) = self.project.toggle_mute_clips(&[(track_idx, clip_id)]) {
+                        self.sync_graph();
+                        self.set_status(if muted {
+                            "Muted clip(s)"
+                        } else {
+                            "Unmuted clip(s)"
+                        });
                     }
                 }
                 TimelineAction::GroupSelectedClips(clips) => {
@@ -3736,6 +3860,30 @@ impl ObaeApp {
                 }
             } else {
                 self.open_slm_track = None;
+            }
+        }
+
+        // Separate compact Per-Track Brickwall Limiter (LIM) window
+        if let Some(t_idx) = self.open_lim_track {
+            if t_idx < self.project.tracks.len() {
+                let mut open = true;
+                let gr = self.engine.shared.get_track_lim_gr_db(t_idx);
+                let changed = draw_track_limiter_window(
+                    ctx,
+                    &mut self.project.tracks[t_idx],
+                    t_idx,
+                    gr,
+                    &mut open,
+                );
+                if changed {
+                    self.project.modified = true;
+                    self.sync_graph();
+                }
+                if !open {
+                    self.open_lim_track = None;
+                }
+            } else {
+                self.open_lim_track = None;
             }
         }
 

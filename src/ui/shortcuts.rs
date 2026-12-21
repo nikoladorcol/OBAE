@@ -10,7 +10,7 @@ pub enum QepShortcut {
     ArmRecordToggle,      // R: Arm / Disarm Record (then Space to roll)
     ArmRecordMarkerToggle,// T: Arm / Disarm Record from Next Marker (then Space to roll)
     Pause,
-    StopOrDisarm,         // S / Esc
+    StopOrDisarm,         // Esc (Space also stops playback/recording)
     LoopToggle,
     Rewind,
     Forward,
@@ -89,6 +89,8 @@ pub enum QepShortcut {
     Copy,
     Paste,
     RippleDelete,
+    SplitClipAtPlayhead,  // S: split clip(s) at Playhead position
+    MuteSelectedClips,    // Option+M (macOS) / Alt+M (Windows): toggle Mute on selected/group/under-playhead clip(s)
     Erase,
     CropBoth,
     SelectCurrentClip,
@@ -359,10 +361,12 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
                 Key::R if no_mod => Some(QepShortcut::ArmRecordToggle),
                 Key::T if no_mod => Some(QepShortcut::ArmRecordMarkerToggle),
                 Key::P if no_mod => Some(QepShortcut::Pause),
-                Key::S | Key::Escape if no_mod => Some(QepShortcut::StopOrDisarm),
+                Key::Escape if no_mod => Some(QepShortcut::StopOrDisarm),
+                Key::S if no_mod => Some(QepShortcut::SplitClipAtPlayhead),
                 Key::L if no_mod => Some(QepShortcut::LoopToggle),
                 Key::B if no_mod => Some(QepShortcut::ScrubDecrease),
                 Key::N if no_mod => Some(QepShortcut::ScrubIncrease),
+                Key::M if alt_only => Some(QepShortcut::MuteSelectedClips),
                 Key::M if no_mod => Some(QepShortcut::AddMarker),
                 Key::J if no_mod => Some(QepShortcut::PrevMarker),
                 Key::K if no_mod => Some(QepShortcut::NextMarker),

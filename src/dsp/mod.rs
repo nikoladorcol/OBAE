@@ -1,15 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
-/// 3-Band Broadcast Channel EQ settings per track:
-/// - Low Shelf  @ 100 Hz
-/// - Mid Bell   @ 1.5 kHz (Q = 1.0)
-/// - High Shelf @ 8.0 kHz
+/// 4-Band Broadcast Channel EQ settings per track (and Stereo Out):
+/// - Low Shelf   @ 100 Hz
+/// - Lo-Mid Bell @ 600 Hz (Q = 0.9)   (`mid_db` kept for `.obae` backwards compatibility)
+/// - Hi-Mid Bell @ 3.5 kHz (Q = 0.9)  (`high_mid_db`)
+/// - High Shelf  @ 15.0 kHz (Air / >12 kHz presence)
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackEqSettings {
     pub enabled: bool,
     pub low_db: f32,
     pub mid_db: f32,
+    #[serde(default)]
+    pub high_mid_db: f32,
     pub high_db: f32,
 }
 
@@ -19,6 +22,7 @@ impl Default for TrackEqSettings {
             enabled: false,
             low_db: 0.0,
             mid_db: 0.0,
+            high_mid_db: 0.0,
             high_db: 0.0,
         }
     }
@@ -27,7 +31,10 @@ impl Default for TrackEqSettings {
 impl TrackEqSettings {
     pub fn is_active(&self) -> bool {
         self.enabled
-            && (self.low_db.abs() > 0.05 || self.mid_db.abs() > 0.05 || self.high_db.abs() > 0.05)
+            && (self.low_db.abs() > 0.05
+                || self.mid_db.abs() > 0.05
+                || self.high_mid_db.abs() > 0.05
+                || self.high_db.abs() > 0.05)
     }
 }
 
@@ -735,8 +742,10 @@ impl BiquadCoeffs {
         if gain_db.abs() < 0.05 {
             return Self::default();
         }
+        let sr = sr.max(8000.0);
+        let f = freq.clamp(20.0, sr * 0.45);
         let a = 10.0_f64.powf(gain_db / 40.0);
-        let w0 = 2.0 * PI * freq / sr.max(8000.0);
+        let w0 = 2.0 * PI * f / sr;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
         let alpha = sin_w0 / (2.0 * q);
@@ -761,8 +770,10 @@ impl BiquadCoeffs {
         if gain_db.abs() < 0.05 {
             return Self::default();
         }
+        let sr = sr.max(8000.0);
+        let f = freq.clamp(20.0, sr * 0.45);
         let a = 10.0_f64.powf(gain_db / 40.0);
-        let w0 = 2.0 * PI * freq / sr.max(8000.0);
+        let w0 = 2.0 * PI * f / sr;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
         let alpha = (sin_w0 / 2.0) * ((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0).max(0.0).sqrt();
@@ -806,18 +817,21 @@ impl BiquadState {
     }
 }
 
-/// Real-time / offline stereo channel strip processor (3-Band EQ + 1:2.4 One-Knob Compressor).
+/// Real-time / offline stereo channel strip processor (4-Band EQ + 1:2.4 One-Knob Compressor).
 #[derive(Clone, Debug)]
 pub struct TrackChannelDsp {
     sample_rate: u32,
     cached_eq: TrackEqSettings,
     low_c: BiquadCoeffs,
     mid_c: BiquadCoeffs,
+    high_mid_c: BiquadCoeffs,
     high_c: BiquadCoeffs,
     low_l: BiquadState,
     low_r: BiquadState,
     mid_l: BiquadState,
     mid_r: BiquadState,
+    high_mid_l: BiquadState,
+    high_mid_r: BiquadState,
     high_l: BiquadState,
     high_r: BiquadState,
 
@@ -831,6 +845,10 @@ pub struct TrackChannelDsp {
     slm: TrackSoftLimiterDsp,
     pub last_slm_gr_db: f32,
 
+    // Per-Track Broadcast Brickwall Peak Limiter (LIM)
+    lim_gain: f64,
+    pub last_lim_gr_db: f32,
+
     // Per-Track Delay (DLY) & Stereo Reverb (RVB)
     delay: TrackDelayDsp,
     reverb: TrackReverbDsp,
@@ -843,11 +861,14 @@ impl TrackChannelDsp {
             cached_eq: TrackEqSettings::default(),
             low_c: BiquadCoeffs::default(),
             mid_c: BiquadCoeffs::default(),
+            high_mid_c: BiquadCoeffs::default(),
             high_c: BiquadCoeffs::default(),
             low_l: BiquadState::default(),
             low_r: BiquadState::default(),
             mid_l: BiquadState::default(),
             mid_r: BiquadState::default(),
+            high_mid_l: BiquadState::default(),
+            high_mid_r: BiquadState::default(),
             high_l: BiquadState::default(),
             high_r: BiquadState::default(),
             env: 0.0,
@@ -856,6 +877,8 @@ impl TrackChannelDsp {
             last_gr_db: 0.0,
             slm: TrackSoftLimiterDsp::new(sample_rate),
             last_slm_gr_db: 0.0,
+            lim_gain: 1.0,
+            last_lim_gr_db: 0.0,
             delay: TrackDelayDsp::new(sample_rate),
             reverb: TrackReverbDsp::new(sample_rate),
         };
@@ -884,12 +907,16 @@ impl TrackChannelDsp {
         self.low_r.reset();
         self.mid_l.reset();
         self.mid_r.reset();
+        self.high_mid_l.reset();
+        self.high_mid_r.reset();
         self.high_l.reset();
         self.high_r.reset();
         self.env = 0.0;
         self.last_gr_db = 0.0;
         self.slm.reset();
         self.last_slm_gr_db = 0.0;
+        self.lim_gain = 1.0;
+        self.last_lim_gr_db = 0.0;
         self.delay.reset();
         self.reverb.reset();
     }
@@ -898,8 +925,9 @@ impl TrackChannelDsp {
         let sr = self.sample_rate.max(8000) as f64;
         self.cached_eq = eq;
         self.low_c = BiquadCoeffs::low_shelf(sr, 100.0, eq.low_db as f64, 0.9);
-        self.mid_c = BiquadCoeffs::peaking(sr, 1500.0, eq.mid_db as f64, 1.0);
-        self.high_c = BiquadCoeffs::high_shelf(sr, 8000.0, eq.high_db as f64, 0.9);
+        self.mid_c = BiquadCoeffs::peaking(sr, 600.0, eq.mid_db as f64, 0.9);
+        self.high_mid_c = BiquadCoeffs::peaking(sr, 3500.0, eq.high_mid_db as f64, 0.9);
+        self.high_c = BiquadCoeffs::high_shelf(sr, 15000.0, eq.high_db as f64, 0.85);
     }
 
     /// Process one stereo sample through 3-Band EQ -> 1:2.4 One-Knob Compressor.
@@ -936,7 +964,7 @@ impl TrackChannelDsp {
     }
 
     /// Process one stereo sample through the complete per-track channel strip:
-    /// 3-Band EQ -> 1:2.4 Comp -> Soft Limiter (SLM) -> Delay (DLY) -> Stereo Reverb (RVB).
+    /// 4-Band EQ -> 1:2.4 Comp -> Soft Limiter (SLM) -> Delay (DLY) -> Stereo Reverb (RVB) -> Brickwall Limiter (LIM).
     #[inline]
     #[allow(clippy::too_many_arguments)]
     pub fn process_sample_full(
@@ -949,10 +977,35 @@ impl TrackChannelDsp {
         delay: TrackDelaySettings,
         reverb: TrackReverbSettings,
     ) -> (f32, f32) {
+        self.process_sample_channel(
+            l,
+            r,
+            eq,
+            comp,
+            slm,
+            delay,
+            reverb,
+            MasterLimiterSettings::default(),
+        )
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_sample_channel(
+        &mut self,
+        l: f32,
+        r: f32,
+        eq: TrackEqSettings,
+        comp: TrackCompSettings,
+        slm: TrackSoftLimiterSettings,
+        delay: TrackDelaySettings,
+        reverb: TrackReverbSettings,
+        limiter: MasterLimiterSettings,
+    ) -> (f32, f32) {
         let mut ol = l as f64;
         let mut or = r as f64;
 
-        // 1) 3-Band Broadcast EQ
+        // 1) 4-Band Broadcast EQ (100 Hz / 600 Hz / 3.5 kHz / 15.0 kHz)
         if eq.is_active() {
             if eq != self.cached_eq {
                 self.recalc_eq(eq);
@@ -961,6 +1014,8 @@ impl TrackChannelDsp {
             or = self.low_r.process(or, &self.low_c);
             ol = self.mid_l.process(ol, &self.mid_c);
             or = self.mid_r.process(or, &self.mid_c);
+            ol = self.high_mid_l.process(ol, &self.high_mid_c);
+            or = self.high_mid_r.process(or, &self.high_mid_c);
             ol = self.high_l.process(ol, &self.high_c);
             or = self.high_r.process(or, &self.high_c);
         }
@@ -1027,6 +1082,37 @@ impl TrackChannelDsp {
             let (rl, rr) = self.reverb.process_sample(ol, or, reverb);
             ol = rl;
             or = rr;
+        }
+
+        // 6) Per-Track Broadcast Brickwall Peak Limiter (LIM)
+        if limiter.is_active() {
+            let drive = 10.0_f64.powf(limiter.drive_db.clamp(0.0, 18.0) as f64 / 20.0);
+            let ceiling = 10.0_f64.powf(limiter.ceiling_db.clamp(-12.0, 0.0) as f64 / 20.0);
+            let dl = ol * drive;
+            let dr = or * drive;
+            let peak = dl.abs().max(dr.abs());
+            let target_gain = if peak > ceiling && peak > 1e-12 {
+                ceiling / peak
+            } else {
+                1.0
+            };
+            if target_gain < self.lim_gain {
+                self.lim_gain = target_gain;
+            } else {
+                let rel_s = (limiter.release_ms.clamp(10.0, 500.0) as f64) / 1000.0;
+                let rel_coeff = (-1.0 / (rel_s * self.sample_rate.max(8000) as f64)).exp();
+                self.lim_gain = rel_coeff * self.lim_gain + (1.0 - rel_coeff) * target_gain;
+            }
+            ol = (dl * self.lim_gain).clamp(-ceiling, ceiling);
+            or = (dr * self.lim_gain).clamp(-ceiling, ceiling);
+            self.last_lim_gr_db = if self.lim_gain < 0.9999 {
+                (-20.0 * self.lim_gain.max(1e-6).log10()) as f32
+            } else {
+                0.0
+            };
+        } else {
+            self.lim_gain = 1.0;
+            self.last_lim_gr_db = 0.0;
         }
 
         (ol as f32, or as f32)

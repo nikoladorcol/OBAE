@@ -5,7 +5,7 @@ use crate::model::Track;
 use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Ui, Vec2};
 use std::f32::consts::PI;
 
-/// Compact standalone window for a track's 3-Band Broadcast EQ.
+/// Compact standalone window for a track's 4-Band Broadcast EQ (100 Hz / 600 Hz / 3.5 kHz / 15.0 kHz).
 /// Returns `true` if any EQ parameter changed.
 pub fn draw_eq_window(
     ctx: &egui::Context,
@@ -15,11 +15,11 @@ pub fn draw_eq_window(
 ) -> bool {
     let mut changed = false;
 
-    egui::Window::new(format!("T{} — 3-Band EQ", track_idx + 1))
+    egui::Window::new(format!("T{} — 4-Band EQ", track_idx + 1))
         .id(egui::Id::new("qep_eq_window"))
         .open(open)
         .resizable(false)
-        .default_width(245.0)
+        .default_width(265.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui
@@ -31,7 +31,7 @@ pub fn draw_eq_window(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .small_button("Reset")
-                        .on_hover_text("Reset all 3 bands to 0.0 dB")
+                        .on_hover_text("Reset all 4 bands to 0.0 dB")
                         .clicked()
                     {
                         track.eq = TrackEqSettings {
@@ -41,7 +41,7 @@ pub fn draw_eq_window(
                         changed = true;
                     }
                     ui.label(
-                        RichText::new("3-Band EQ")
+                        RichText::new("4-Band EQ")
                             .font(FontId::monospace(9.5))
                             .color(Color32::from_rgb(130, 210, 250)),
                     );
@@ -50,29 +50,63 @@ pub fn draw_eq_window(
 
             ui.separator();
 
+            let ptr_dbl =
+                ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+            let ptr_pos =
+                ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
             for (lbl, freq, val) in [
-                ("HIGH", "8.0 kHz", &mut track.eq.high_db),
-                ("MID ", "1.5 kHz", &mut track.eq.mid_db),
-                ("LOW ", "100 Hz ", &mut track.eq.low_db),
+                ("HIGH", "15.0 kHz", &mut track.eq.high_db),
+                ("HI-M", " 3.5 kHz", &mut track.eq.high_mid_db),
+                ("LO-M", " 600 Hz ", &mut track.eq.mid_db),
+                ("LOW ", " 100 Hz ", &mut track.eq.low_db),
             ] {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(lbl)
-                            .font(FontId::monospace(10.5))
-                            .color(Color32::from_rgb(205, 215, 228))
-                            .strong(),
-                    );
+                    let lbl_r = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(lbl)
+                                    .font(FontId::monospace(10.5))
+                                    .color(Color32::from_rgb(205, 215, 228))
+                                    .strong(),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Double-click to reset band to 0.0 dB");
                     ui.label(
                         RichText::new(freq)
                             .font(FontId::monospace(9.0))
                             .color(Color32::from_rgb(125, 138, 155)),
                     );
-                    let sl = ui.add(
-                        egui::Slider::new(val, -12.0..=12.0)
-                            .step_by(0.5)
-                            .show_value(false),
-                    );
-                    if sl.double_clicked() {
+                    let sl = ui
+                        .add(
+                            egui::Slider::new(val, -12.0..=12.0)
+                                .step_by(0.5)
+                                .show_value(false),
+                        )
+                        .on_hover_text("Double-click to reset band to 0.0 dB");
+                    let val_r = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(format!("{:+5.1} dB", *val))
+                                    .font(FontId::monospace(10.0))
+                                    .color(if val.abs() > 0.05 {
+                                        Color32::from_rgb(130, 220, 255)
+                                    } else {
+                                        Color32::from_rgb(140, 150, 165)
+                                    }),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Double-click to reset band to 0.0 dB");
+
+                    let sl_rect_dbl =
+                        ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+                    if sl.double_clicked()
+                        || sl_rect_dbl
+                        || lbl_r.double_clicked()
+                        || val_r.double_clicked()
+                    {
                         *val = 0.0;
                         changed = true;
                     } else if sl.changed() {
@@ -81,15 +115,6 @@ pub fn draw_eq_window(
                         }
                         changed = true;
                     }
-                    ui.label(
-                        RichText::new(format!("{:+5.1} dB", *val))
-                            .font(FontId::monospace(10.0))
-                            .color(if val.abs() > 0.05 {
-                                Color32::from_rgb(130, 220, 255)
-                            } else {
-                                Color32::from_rgb(140, 150, 165)
-                            }),
-                    );
                 });
                 ui.add_space(3.0);
             }
@@ -492,7 +517,7 @@ fn draw_gr_meter(ui: &mut Ui, gr_db: f32) {
     );
 }
 
-/// Compact standalone window for the Stereo Out (Master Bus) 3-Band Broadcast EQ.
+/// Compact standalone window for the Stereo Out (Master Bus) 4-Band Broadcast EQ.
 pub fn draw_master_eq_window(
     ctx: &egui::Context,
     master: &mut MasterBusSettings,
@@ -500,15 +525,15 @@ pub fn draw_master_eq_window(
 ) -> bool {
     let mut changed = false;
 
-    egui::Window::new("STEREO OUT — 3-Band EQ")
+    egui::Window::new("STEREO OUT — 4-Band EQ")
         .id(egui::Id::new("obae_master_eq_window"))
         .open(open)
         .resizable(false)
-        .default_width(245.0)
+        .default_width(265.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("MASTER 3-BAND EQ")
+                    RichText::new("MASTER 4-BAND EQ")
                         .font(FontId::monospace(10.5))
                         .color(Color32::from_rgb(130, 210, 250))
                         .strong(),
@@ -516,7 +541,7 @@ pub fn draw_master_eq_window(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .small_button("Reset")
-                        .on_hover_text("Reset all 3 bands to 0.0 dB")
+                        .on_hover_text("Reset all 4 bands to 0.0 dB")
                         .clicked()
                     {
                         master.eq = TrackEqSettings {
@@ -550,29 +575,63 @@ pub fn draw_master_eq_window(
 
             ui.separator();
 
+            let ptr_dbl =
+                ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+            let ptr_pos =
+                ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
             for (lbl, freq, val) in [
-                ("HIGH", "8.0 kHz", &mut master.eq.high_db),
-                ("MID ", "1.5 kHz", &mut master.eq.mid_db),
-                ("LOW ", "100 Hz ", &mut master.eq.low_db),
+                ("HIGH", "15.0 kHz", &mut master.eq.high_db),
+                ("HI-M", " 3.5 kHz", &mut master.eq.high_mid_db),
+                ("LO-M", " 600 Hz ", &mut master.eq.mid_db),
+                ("LOW ", " 100 Hz ", &mut master.eq.low_db),
             ] {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(lbl)
-                            .font(FontId::monospace(10.5))
-                            .color(Color32::from_rgb(205, 215, 228))
-                            .strong(),
-                    );
+                    let lbl_r = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(lbl)
+                                    .font(FontId::monospace(10.5))
+                                    .color(Color32::from_rgb(205, 215, 228))
+                                    .strong(),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Double-click to reset band to 0.0 dB");
                     ui.label(
                         RichText::new(freq)
                             .font(FontId::monospace(9.0))
                             .color(Color32::from_rgb(125, 138, 155)),
                     );
-                    let sl = ui.add(
-                        egui::Slider::new(val, -12.0..=12.0)
-                            .step_by(0.5)
-                            .show_value(false),
-                    );
-                    if sl.double_clicked() {
+                    let sl = ui
+                        .add(
+                            egui::Slider::new(val, -12.0..=12.0)
+                                .step_by(0.5)
+                                .show_value(false),
+                        )
+                        .on_hover_text("Double-click to reset band to 0.0 dB");
+                    let val_r = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(format!("{:+5.1} dB", *val))
+                                    .font(FontId::monospace(10.0))
+                                    .color(if val.abs() > 0.05 {
+                                        Color32::from_rgb(130, 220, 255)
+                                    } else {
+                                        Color32::from_rgb(140, 150, 165)
+                                    }),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Double-click to reset band to 0.0 dB");
+
+                    let sl_rect_dbl =
+                        ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+                    if sl.double_clicked()
+                        || sl_rect_dbl
+                        || lbl_r.double_clicked()
+                        || val_r.double_clicked()
+                    {
                         *val = 0.0;
                         changed = true;
                     } else if sl.changed() {
@@ -581,15 +640,6 @@ pub fn draw_master_eq_window(
                         }
                         changed = true;
                     }
-                    ui.label(
-                        RichText::new(format!("{:+5.1} dB", *val))
-                            .font(FontId::monospace(10.0))
-                            .color(if val.abs() > 0.05 {
-                                Color32::from_rgb(130, 220, 255)
-                            } else {
-                                Color32::from_rgb(140, 150, 165)
-                            }),
-                    );
                 });
                 ui.add_space(3.0);
             }
@@ -826,6 +876,173 @@ pub fn draw_master_limiter_window(
 
                 ui.add_space(6.0);
                 draw_gr_meter(ui, lim_gr_db);
+            });
+        });
+
+    changed
+}
+
+/// Compact floating studio window for Per-Track Brickwall Limiter (`LIM`).
+pub fn draw_track_limiter_window(
+    ctx: &egui::Context,
+    track: &mut Track,
+    track_idx: usize,
+    lim_gr_db: f32,
+    open: &mut bool,
+) -> bool {
+    let mut changed = false;
+    let lim = &mut track.limiter;
+
+    egui::Window::new(format!("T{} — Limiter (LIM)", track_idx + 1))
+        .id(egui::Id::new("obae_track_lim_window"))
+        .open(open)
+        .resizable(false)
+        .default_width(270.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut lim.enabled, RichText::new("Active").strong())
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Reset")
+                        .on_hover_text("Reset Drive=0dB, Ceiling=-1.0dB, Release=80ms")
+                        .clicked()
+                    {
+                        *lim = MasterLimiterSettings {
+                            enabled: lim.enabled,
+                            ..Default::default()
+                        };
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new("BRICKWALL LIM")
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(255, 125, 115)),
+                    );
+                });
+            });
+
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("DRIVE  ")
+                                .font(FontId::monospace(10.0))
+                                .color(Color32::from_rgb(205, 215, 228))
+                                .strong(),
+                        );
+                        let sl = ui.add(
+                            egui::Slider::new(&mut lim.drive_db, 0.0..=18.0)
+                                .step_by(0.5)
+                                .show_value(false),
+                        );
+                        if sl.double_clicked() {
+                            lim.drive_db = 0.0;
+                            changed = true;
+                        } else if sl.changed() {
+                            if !lim.enabled && lim.drive_db > 0.05 {
+                                lim.enabled = true;
+                            }
+                            changed = true;
+                        }
+                        ui.label(
+                            RichText::new(format!("+{:4.1} dB", lim.drive_db))
+                                .font(FontId::monospace(10.0))
+                                .color(Color32::from_rgb(255, 195, 120)),
+                        );
+                    });
+
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("CEILING")
+                                .font(FontId::monospace(10.0))
+                                .color(Color32::from_rgb(205, 215, 228))
+                                .strong(),
+                        );
+                        let sl = ui.add(
+                            egui::Slider::new(&mut lim.ceiling_db, -12.0..=0.0)
+                                .step_by(0.1)
+                                .show_value(false),
+                        );
+                        if sl.double_clicked() {
+                            lim.ceiling_db = -1.0;
+                            changed = true;
+                        } else if sl.changed() {
+                            if !lim.enabled {
+                                lim.enabled = true;
+                            }
+                            changed = true;
+                        }
+                        ui.label(
+                            RichText::new(format!("{:5.1} dB", lim.ceiling_db))
+                                .font(FontId::monospace(10.0))
+                                .color(Color32::from_rgb(255, 125, 115)),
+                        );
+                    });
+
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("RELEASE")
+                                .font(FontId::monospace(10.0))
+                                .color(Color32::from_rgb(205, 215, 228))
+                                .strong(),
+                        );
+                        let sl = ui.add(
+                            egui::Slider::new(&mut lim.release_ms, 10.0..=500.0)
+                                .step_by(5.0)
+                                .show_value(false),
+                        );
+                        if sl.double_clicked() {
+                            lim.release_ms = 80.0;
+                            changed = true;
+                        } else if sl.changed() {
+                            changed = true;
+                        }
+                        ui.label(
+                            RichText::new(format!("{:4.0} ms", lim.release_ms))
+                                .font(FontId::monospace(10.0))
+                                .color(Color32::from_rgb(170, 185, 205)),
+                        );
+                    });
+
+                    ui.add_space(5.0);
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(
+                            RichText::new("Preset:")
+                                .font(FontId::monospace(9.5))
+                                .color(Color32::from_rgb(135, 148, 168)),
+                        );
+                        for (lbl, ceil) in [("-1 dB", -1.0_f32), ("-3 dB", -3.0), ("-9 dB", -9.0)]
+                        {
+                            let active = (lim.ceiling_db - ceil).abs() < 0.05 && lim.enabled;
+                            let btn = egui::Button::new(lbl).small().fill(if active {
+                                Color32::from_rgb(185, 52, 48)
+                            } else {
+                                Color32::from_rgb(36, 42, 52)
+                            });
+                            if ui.add(btn).clicked() {
+                                lim.ceiling_db = ceil;
+                                lim.enabled = true;
+                                changed = true;
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                draw_gr_meter(ui, if lim.enabled { lim_gr_db } else { 0.0 });
             });
         });
 

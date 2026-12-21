@@ -11,7 +11,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Space", "Play / Stop (or Roll Record when R or T is Armed)"),
             ("↩ (Return)", "Alternate Playhead: Start Marker ↔ 00:00:00 00"),
-            ("P  /  S or Esc", "Pause  /  Stop & Disarm"),
+            ("P  /  Esc", "Pause  /  Stop & Disarm (Space also Stops)"),
             ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
             ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
             ("⌥R", "Arm / Disarm Focused Track"),
@@ -46,6 +46,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Editing, Clips & Automation",
         &[
+            ("S", "Split Clip(s) at Playhead (syncs Clip Groups)"),
             ("⌫ (or ⌘⌫)", "Ripple Delete Selection (with micro-crossfade)"),
             ("⌘E  /  ⌘T", "Erase to Silence  /  Crop Both"),
             ("⌘X  /  ⌘C  /  ⌘V", "Cut  /  Copy  /  Paste at Playhead"),
@@ -55,7 +56,10 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("+ / -  (or ⌘↑ / ⌘↓)", "Selection Gain +1 dB / -1 dB (4-point automation)"),
             ("I  /  O", "Fade In  /  Fade Out on Selection"),
             ("Q", "Open Peak Normalize Dialog"),
-            ("Double-Click / ⌥Click", "Add / Delete Volume Automation Dot"),
+            ("Double-Click / ⌥Click", "Add / Delete Volume Automation Dot (Playhead keeps rolling in Play)"),
+            ("⌃Click (on automation dot)", "Reset Volume Automation Dot to 0.0 dB"),
+            ("⌥M", "Mute / Unmute Selected Clip (or Clip Group)"),
+            ("Drag Clip Bottom Corners", "Non-destructive Clip Trim / Shrink-Resize (Start & End)"),
             ("⌘ + Drag (in waveform)", "Marquee Multi-Select Automation Dots (⌫ to delete)"),
             ("⇧ + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
             ("⌥ + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
@@ -64,7 +68,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ + ⇧ + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
             ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
-            ("Double-Click VOL / OUT Slider", "Reset Track or Stereo Out Volume to 0.0 dB"),
+            ("Double-Click VOL / PAN / OUT", "Reset Track Volume, Pan (Center), or Stereo Out to 0"),
             ("Drag Divider / ⌥ + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
         ],
     ),
@@ -91,7 +95,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Space", "Play / Stop (or Roll Record when R or T is Armed)"),
             ("Enter", "Alternate Playhead: Start Marker ↔ 00:00:00 00"),
-            ("P  /  S or Esc", "Pause  /  Stop & Disarm"),
+            ("P  /  Esc", "Pause  /  Stop & Disarm (Space also Stops)"),
             ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
             ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
             ("Alt+R", "Arm / Disarm Focused Track"),
@@ -126,6 +130,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Editing, Clips & Automation",
         &[
+            ("S", "Split Clip(s) at Playhead (syncs Clip Groups)"),
             ("Backspace / Delete", "Ripple Delete Selection (with micro-crossfade)"),
             ("Ctrl+E  /  Ctrl+T", "Erase to Silence  /  Crop Both"),
             ("Ctrl+X  /  Ctrl+C  /  Ctrl+V", "Cut  /  Copy  /  Paste at Playhead"),
@@ -135,7 +140,10 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("+ / -  (or Ctrl+↑ / Ctrl+↓)", "Selection Gain +1 dB / -1 dB (4-point automation)"),
             ("I  /  O", "Fade In  /  Fade Out on Selection"),
             ("Q", "Open Peak Normalize Dialog"),
-            ("Double-Click / Alt+Click", "Add / Delete Volume Automation Dot"),
+            ("Double-Click / Alt+Click", "Add / Delete Volume Automation Dot (Playhead keeps rolling in Play)"),
+            ("Ctrl+Click (on automation dot)", "Reset Volume Automation Dot to 0.0 dB"),
+            ("Alt+M", "Mute / Unmute Selected Clip (or Clip Group)"),
+            ("Drag Clip Bottom Corners", "Non-destructive Clip Trim / Shrink-Resize (Start & End)"),
             ("Ctrl + Drag (in waveform)", "Marquee Multi-Select Automation Dots (Backspace to delete)"),
             ("Shift + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
             ("Alt + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
@@ -144,7 +152,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + Shift + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
             ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
-            ("Double-Click VOL / OUT Slider", "Reset Track or Stereo Out Volume to 0.0 dB"),
+            ("Double-Click VOL / PAN / OUT", "Reset Track Volume, Pan (Center), or Stereo Out to 0"),
             ("Drag Divider / Alt + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
         ],
     ),
@@ -691,8 +699,8 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_h2(ui, "Per-Track Processing (Header EQ, CMP & SLM Buttons)");
                                 guide_bullet(
                                     ui,
-                                    "3-Band Broadcast EQ (EQ):",
-                                    "100 Hz Low Shelf, 1.5 kHz Mid Peak, 8 kHz High Shelf (±15 dB per band) with instant bypass.",
+                                    "4-Band Broadcast EQ (EQ):",
+                                    "100 Hz Low Shelf, 600 Hz Lo-Mid Bell, 3.5 kHz Hi-Mid Bell, and 15.0 kHz High Shelf (±12 dB per band) with Active toggle & right-click quick bypass.",
                                 );
                                 guide_bullet(
                                     ui,
