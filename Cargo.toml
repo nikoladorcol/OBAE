@@ -3,7 +3,8 @@ name = "tinydaw"
 version = "1.0.8-beta"
 edition = "2021"
 license = "GPL-3.0-only"
-repository = "https://github.com/nikoladorcol/OBAE"
+repository = "https://github.com/nikoladorcol/TinyDAW"
+homepage = "https://tinydaw.com"
 description = "TinyDAW — modern standalone 1-to-16 track audio recording & fast editing workstation"
 
 [dependencies]

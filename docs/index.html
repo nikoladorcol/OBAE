@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TinyDAW — Fast, Standalone Multi-Track Audio Workstation</title>
+  <meta
+    name="description"
+    content="TinyDAW is a free, open-source, standalone multi-track audio recording and voice editing workstation built in Rust for macOS, Windows, and Linux. Zero bloat, built-in system loopback, Clip FX, and broadcast editing speed."
+  />
+  <link rel="canonical" href="https://tinydaw.com/" />
+  <link rel="icon" type="image/png" href="assets/tinydaw-icon.png" />
+  <link rel="apple-touch-icon" href="assets/tinydaw-icon.png" />
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://tinydaw.com/" />
+  <meta property="og:title" content="TinyDAW — Fast, Standalone Multi-Track Audio Workstation" />
+  <meta
+    property="og:description"
+    content="Free &amp; open-source 1–16 track audio workstation built in Rust. Instant launch, built-in system loopback, per-clip FX, and classic three-cursor broadcast speed."
+  />
+  <meta property="og:image" content="https://tinydaw.com/assets/tinydaw-icon.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="TinyDAW — Fast, Standalone Multi-Track Audio Workstation" />
+  <meta
+    name="twitter:description"
+    content="Free &amp; open-source 1–16 track audio recording &amp; editing workstation for macOS, Windows, and Linux."
+  />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Sticky Navigation -->
+  <header class="topbar">
+    <div class="container topbar__inner">
+      <a class="brand" href="#top" aria-label="TinyDAW Home">
+        <img src="assets/tinydaw-icon.png" alt="TinyDAW icon" width="32" height="32" class="brand__icon" />
+        <span class="brand__name">TinyDAW</span>
+        <span class="brand__tag" id="nav-version">v1.0.8-beta</span>
+      </a>
+
+      <nav class="nav" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#workflow">Workflow</a>
+        <a href="#download">Download</a>
+        <a href="#support">Support</a>
+        <a href="https://github.com/nikoladorcol/TinyDAW" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+
+      <div class="topbar__actions">
+        <a
+          class="btn btn--patreon btn--sm"
+          href="https://www.patreon.com/cw/AudioKlub/membership"
+          target="_blank"
+          rel="noopener"
+        >
+          <span class="heart" aria-hidden="true">♥</span>
+          Support on Patreon
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="hero__glow" aria-hidden="true"></div>
+      <div class="container">
+        <div class="hero__content">
+          <div class="pill">
+            <span class="pill__dot"></span>
+            <span>FREE &amp; OPEN SOURCE • GPL-3.0 • BUILT IN RUST</span>
+          </div>
+
+          <h1 class="hero__title">
+            Fast, standalone<br />
+            <span class="gradient-text">multi-track audio editing.</span>
+          </h1>
+
+          <p class="hero__subtitle">
+            TinyDAW is a native, single-binary audio workstation designed for radio journalists,
+            broadcast engineers, podcasters, and rapid voice production. Instant startup, zero
+            external dependencies, built-in system loopback, and per-clip FX on macOS, Windows, and Linux.
+          </p>
+
+          <div class="hero__cta">
+            <a
+              id="hero-download-btn"
+              class="btn btn--primary btn--lg"
+              href="https://github.com/nikoladorcol/TinyDAW/releases"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span id="hero-download-label">Download Latest Release</span>
+            </a>
+
+            <a
+              class="btn btn--secondary btn--lg"
+              href="https://github.com/nikoladorcol/TinyDAW/blob/main/TinyDAW_User_Guide.md"
+              target="_blank"
+              rel="noopener"
+            >
+              User Guide
+            </a>
+
+            <a
+              class="btn btn--ghost btn--lg"
+              href="https://github.com/nikoladorcol/TinyDAW"
+              target="_blank"
+              rel="noopener"
+            >
+              Source on GitHub
+            </a>
+          </div>
+
+          <p class="hero__meta" id="hero-release-meta">
+            macOS (Apple Silicon) • Windows 64-bit Portable .exe • Linux x86_64
+          </p>
+        </div>
+
+        <!-- Authentic Dark-Studio TinyDAW Workspace Preview -->
+        <div class="daw-mockup" role="img" aria-label="TinyDAW dark-studio multi-track interface preview">
+          <div class="daw-mockup__chrome">
+            <div class="daw-mockup__dots">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="daw-mockup__title">TinyDAW — Studio_Interview.tdaw</div>
+            <div class="daw-mockup__badge">TinyDAW 1.0 BETA</div>
+          </div>
+
+          <!-- Top Three-Cursor Clocks & Transport -->
+          <div class="daw-deck">
+            <div class="clocks">
+              <div class="clock clock--start">
+                <span class="clock__lbl">START</span>
+                <span class="clock__val">00:01:14<sup>32</sup></span>
+              </div>
+              <div class="clock clock--len">
+                <span class="clock__lbl">LENGTH</span>
+                <span class="clock__val">00:00:18<sup>50</sup></span>
+              </div>
+              <div class="clock clock--end">
+                <span class="clock__lbl">END</span>
+                <span class="clock__val">00:01:32<sup>82</sup></span>
+              </div>
+              <div class="clock clock--play">
+                <span class="clock__lbl">PLAYHEAD</span>
+                <span class="clock__val">00:01:21<sup>08</sup></span>
+              </div>
+            </div>
+
+            <div class="transport">
+              <span class="tbtn tbtn--play">▶ PLAY</span>
+              <span class="tbtn">■ STOP</span>
+              <span class="tbtn tbtn--rec">● ARM REC</span>
+              <span class="tbtn tbtn--active">▶| FOLLOW</span>
+              <span class="tbtn">LOOP</span>
+              <span class="tbtn">SNAP</span>
+            </div>
+          </div>
+
+          <!-- Timeline Body: Track Headers + Waveforms + PPM Meter -->
+          <div class="daw-body">
+            <div class="daw-tracks">
+              <!-- Track 1 -->
+              <div class="daw-row">
+                <div class="daw-hdr daw-hdr--focused">
+                  <div class="daw-hdr__top">
+                    <span class="daw-hdr__name">1  Host Mic</span>
+                    <span class="daw-hdr__in">MO • In 1</span>
+                  </div>
+                  <div class="daw-hdr__fx">
+                    <span class="chip chip--cyan">EQ</span>
+                    <span class="chip chip--amber">CMP</span>
+                    <span class="chip">SLM</span>
+                    <span class="chip chip--red">LIM</span>
+                  </div>
+                  <div class="daw-hdr__ctrl">
+                    <span class="tchip">R</span>
+                    <span class="tchip">M</span>
+                    <span class="tchip">S</span>
+                    <span class="fader"><span class="fader__fill" style="width:74%"></span></span>
+                    <span class="db">0.0 dB</span>
+                  </div>
+                </div>
+                <div class="daw-lane">
+                  <div class="sel-overlay" style="left:28%; width:32%;"></div>
+                  <div class="clip clip--blue" style="left:3%; width:88%;">
+                    <div class="clip__hdr">
+                      <span>Host_Intro_Take02.wav</span>
+                      <span class="fx-pill fx-pill--on">FX</span>
+                    </div>
+                    <svg class="wave" viewBox="0 0 600 54" preserveAspectRatio="none" aria-hidden="true">
+                      <path d="M0,27 L12,24 18,30 24,14 30,42 36,10 42,46 48,18 54,36 60,22 68,29 74,12 80,44 86,8 92,48 98,16 106,38 112,20 120,34 128,11 134,43 142,15 148,40 156,23 166,28 176,12 184,45 192,7 200,49 208,15 216,39 224,18 232,35 242,24 252,30 264,11 272,45 280,9 288,47 296,17 304,37 314,22 324,33 336,14 344,41 354,10 362,45 372,19 382,36 394,25 406,29 418,13 428,43 438,8 448,48 458,17 468,38 480,22 492,34 504,15 514,41 524,12 534,44 546,20 558,34 572,25 588,27 600,27" fill="none" stroke="#68d1ff" stroke-width="1.6" />
+                      <!-- Automation Curve -->
+                      <polyline points="0,24 170,24 220,16 360,16 405,24 600,24" fill="none" stroke="#38bef8" stroke-width="1.5" stroke-dasharray="0" />
+                      <circle cx="170" cy="24" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
+                      <circle cx="220" cy="16" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
+                      <circle cx="360" cy="16" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
+                      <circle cx="405" cy="24" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
+                    </svg>
+                  </div>
+                  <div class="playhead-line" style="left:45%;"></div>
+                </div>
+              </div>
+
+              <!-- Track 2 -->
+              <div class="daw-row">
+                <div class="daw-hdr">
+                  <div class="daw-hdr__top">
+                    <span class="daw-hdr__name">2  Guest Loopback</span>
+                    <span class="daw-hdr__in daw-hdr__in--lb">ST • Loopback</span>
+                  </div>
+                  <div class="daw-hdr__fx">
+                    <span class="chip chip--cyan">EQ</span>
+                    <span class="chip">CMP</span>
+                    <span class="chip chip--green">SLM</span>
+                    <span class="chip">LIM</span>
+                  </div>
+                  <div class="daw-hdr__ctrl">
+                    <span class="tchip tchip--arm">R</span>
+                    <span class="tchip">M</span>
+                    <span class="tchip">S</span>
+                    <span class="fader"><span class="fader__fill" style="width:68%"></span></span>
+                    <span class="db">-1.5 dB</span>
+                  </div>
+                </div>
+                <div class="daw-lane">
+                  <div class="sel-overlay" style="left:28%; width:32%;"></div>
+                  <div class="clip clip--mint" style="left:20%; width:64%;">
+                    <div class="clip__hdr">
+                      <span><em class="gbadge">G1</em> Guest_Call_Stereo.wav</span>
+                      <span class="fx-pill">FX</span>
+                    </div>
+                    <svg class="wave" viewBox="0 0 600 54" preserveAspectRatio="none" aria-hidden="true">
+                      <path d="M0,27 L18,22 26,33 36,15 46,40 56,12 66,43 78,20 90,34 102,16 114,39 126,11 138,44 152,19 166,35 180,23 196,31 210,14 224,42 238,10 252,45 266,18 282,37 298,21 314,34 330,13 346,41 362,17 378,38 394,22 412,33 428,15 446,40 462,11 478,44 494,19 512,35 530,24 550,29 576,26 600,27" fill="none" stroke="#5eead4" stroke-width="1.6" />
+                    </svg>
+                  </div>
+                  <div class="playhead-line" style="left:45%;"></div>
+                </div>
+              </div>
+
+              <!-- Track 3 -->
+              <div class="daw-row">
+                <div class="daw-hdr">
+                  <div class="daw-hdr__top">
+                    <span class="daw-hdr__name">3  Music Bed</span>
+                    <span class="daw-hdr__in">ST • In 3-4</span>
+                  </div>
+                  <div class="daw-hdr__fx">
+                    <span class="chip">EQ</span>
+                    <span class="chip">CMP</span>
+                    <span class="chip chip--purple">RVB</span>
+                    <span class="chip chip--teal">DLY</span>
+                  </div>
+                  <div class="daw-hdr__ctrl">
+                    <span class="tchip">R</span>
+                    <span class="tchip">M</span>
+                    <span class="tchip">S</span>
+                    <span class="fader"><span class="fader__fill" style="width:46%"></span></span>
+                    <span class="db">-9.0 dB</span>
+                  </div>
+                </div>
+                <div class="daw-lane">
+                  <div class="sel-overlay" style="left:28%; width:32%;"></div>
+                  <div class="clip clip--amber" style="left:6%; width:42%;">
+                    <div class="clip__hdr">
+                      <span><em class="gbadge">G1</em> Show_Theme_Bed.wav</span>
+                      <span class="fx-pill fx-pill--on">FX</span>
+                    </div>
+                    <svg class="wave" viewBox="0 0 400 54" preserveAspectRatio="none" aria-hidden="true">
+                      <path d="M0,27 L16,25 32,20 48,34 64,17 80,38 96,19 112,36 128,16 144,39 160,18 176,37 192,15 208,40 224,18 240,36 256,19 272,35 288,21 304,33 320,22 336,31 352,24 368,29 384,26 400,27" fill="none" stroke="#fbbf24" stroke-width="1.6" />
+                    </svg>
+                  </div>
+                  <div class="playhead-line" style="left:45%;"></div>
+                </div>
+              </div>
+
+              <!-- STEREO OUT strip -->
+              <div class="daw-stereo-out">
+                <div class="daw-so-left">
+                  <span class="so-label">STEREO OUT</span>
+                  <span class="chip chip--cyan">EQ</span>
+                  <span class="chip chip--amber">CMP</span>
+                  <span class="chip chip--red">LIM -1dB</span>
+                </div>
+                <div class="daw-minimap">
+                  <div class="minimap__bar" style="left:4%; width:82%;"></div>
+                  <div class="minimap__view" style="left:10%; width:56%;"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Unified PPM Meter -->
+            <aside class="daw-meter" aria-hidden="true">
+              <div class="meter-led">-3.2</div>
+              <div class="meter-bars">
+                <div class="meter-col"><span style="height:76%"></span></div>
+                <div class="meter-col"><span style="height:72%"></span></div>
+              </div>
+              <div class="meter-mode">OUT</div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Highlights Strip -->
+    <section class="highlights">
+      <div class="container highlights__grid">
+        <div class="highlight-item">
+          <div class="highlight-item__val">1 – 16</div>
+          <div class="highlight-item__lbl">Dynamic Tracks + Stereo Out</div>
+        </div>
+        <div class="highlight-item">
+          <div class="highlight-item__val">~10 MB</div>
+          <div class="highlight-item__lbl">Single Portable Native Binary</div>
+        </div>
+        <div class="highlight-item">
+          <div class="highlight-item__val">0 Cables</div>
+          <div class="highlight-item__lbl">Built-in System Loopback Record</div>
+        </div>
+        <div class="highlight-item">
+          <div class="highlight-item__val">GPL-3.0</div>
+          <div class="highlight-item__lbl">100% Free &amp; Open Source</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section__head">
+          <span class="eyebrow">BUILT FOR SPEED &amp; CLARITY</span>
+          <h2>Everything you need for fast studio production — nothing you don't.</h2>
+          <p>
+            Inspired by classic broadcast editing desks and engineered in Rust for instant responsiveness,
+            rock-solid audio timing, and effortless keyboard-driven editing.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="card">
+            <div class="card__icon card__icon--amber">⏱</div>
+            <h3>Three-Cursor Broadcast Speed</h3>
+            <p>
+              Dedicated <strong>START</strong>, <strong>LENGTH</strong>, <strong>END</strong>, and
+              <strong>PLAYHEAD</strong> clocks with hundredths precision. Audition edits with keys
+              <code>1</code>–<code>6</code> — including instant <em>Play Over Selection</em>
+              (<code>2</code>) with micro-crossfade preview before cutting.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card__icon card__icon--cyan">🎙</div>
+            <h3>Multi-Track &amp; Built-in System Loopback</h3>
+            <p>
+              Record up to 16 tracks simultaneously in Overwrite or Insert mode, punch-in from markers,
+              and capture system audio with <strong>Loopback record (stereo)</strong> — automatically
+              excluding TinyDAW's own playback on Windows &amp; macOS with zero virtual cables.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card__icon card__icon--purple">🎛</div>
+            <h3>Clip FX, Full Channel Strip &amp; Master Bus</h3>
+            <p>
+              Click <strong>FX</strong> on any clip header for per-clip Pan, 4-Band EQ, 1:2.4 CMP,
+              Delay, and Reverb (right-click to bypass). Every track includes 4-Band EQ (up to 15 kHz),
+              CMP, Field-Rescue Soft Limiter (SLM), Brickwall LIM, PAN, RVB, and DLY feeding a fixed
+              <strong>STEREO OUT</strong> master bus.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card__icon card__icon--mint">✂</div>
+            <h3>Non-Destructive Editing &amp; Automation</h3>
+            <p>
+              Split at playhead (<code>S</code>), drag clip top corners for curved fades and bottom
+              corners to trim, lock horizontal position with <code>Shift</code>-drag across tracks,
+              sync Clip Groups, reverse clips, apply instant L/R Mono Override, and sculpt Pro Tools-style
+              volume automation.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card__icon card__icon--blue">📦</div>
+            <h3>Clip List, Bulk Export &amp; Daily Backup</h3>
+            <p>
+              Drop OS audio files onto any track (or onto <strong>STEREO OUT</strong> to spawn a new
+              track at that exact timestamp). Export WAV (16/24/32-bit up to 96 kHz), MP3 (128–320 kbps),
+              and AIFF/M4A/CAF on macOS — single clips or bulk folders, with optional automatic daily
+              MP3 Clip List backup.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card__icon card__icon--rose">♿</div>
+            <h3>Studio-Safe &amp; Accessible</h3>
+            <p>
+              On-demand hardware capture eliminates broadcast console feedback; Recording Safety Lock
+              prevents accidental keypresses during live takes; Low-Vision UI Scale
+              (<code>100%–150%</code>), portable <code>.tdaw</code> project folders, and Save/Load
+              Software Settings JSON keep every studio consistent.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Workflow / Keyboard Strip -->
+    <section class="section section--alt" id="workflow">
+      <div class="container workflow">
+        <div class="workflow__text">
+          <span class="eyebrow">KEYBOARD-FIRST WORKFLOW</span>
+          <h2>Edit an entire radio piece without lifting your hands.</h2>
+          <p>
+            Every core transport, audition, splice, automation, and clip action has a direct single-key
+            or one-chord shortcut, with platform-native macOS and Windows guides built right into the
+            <code>Help</code> menu (<code>F1</code>).
+          </p>
+          <a
+            class="btn btn--secondary"
+            href="https://github.com/nikoladorcol/TinyDAW/blob/main/TinyDAW_User_Guide.md"
+            target="_blank"
+            rel="noopener"
+          >
+            Read the Complete User Guide →
+          </a>
+        </div>
+
+        <div class="shortcuts-card">
+          <div class="sc-row"><kbd>Space</kbd><span>Play / Stop (or Roll Record when Armed)</span></div>
+          <div class="sc-row"><kbd>1 – 6</kbd><span>Broadcast Audition (Sel, Over-Sel, Before, After, Start, End)</span></div>
+          <div class="sc-row"><kbd>S</kbd><span>Split Clip(s) at Playhead (syncs Clip Groups)</span></div>
+          <div class="sc-row"><kbd>R → Space</kbd><span>Two-step Safety Roll Record (or <code>T</code> Punch-In at Marker)</span></div>
+          <div class="sc-row"><kbd>`</kbd><span>Toggle Logic-style Follow Playhead while playing or recording</span></div>
+          <div class="sc-row"><kbd>Shift + Drag</kbd><span>Move Clip across tracks with locked timeline position</span></div>
+          <div class="sc-row"><kbd>Ctrl + Click</kbd><span>Instant 0.0 dB reset on any volume automation dot</span></div>
+          <div class="sc-row"><kbd>F9 / F12</kbd><span>Render Selection / Multi-Track Sum → Clip List &amp; Bulk Export</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download Section -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section__head">
+          <span class="eyebrow">DOWNLOAD TINYDAW</span>
+          <h2>Ready to roll on macOS, Windows &amp; Linux.</h2>
+          <p id="download-subtitle">
+            100% portable native builds compiled automatically on GitHub Actions. No installer,
+            no account, no telemetry.
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <!-- macOS -->
+          <article class="dl-card" id="dl-card-mac">
+            <div class="dl-card__head">
+              <h3>macOS</h3>
+              <span class="dl-card__arch">Apple Silicon (M1–M4)</span>
+            </div>
+            <p class="dl-card__desc">
+              Standalone <code>TinyDAW.app</code> bundle with CoreAudio &amp; native macOS 14.2+
+              System Audio Loopback.
+            </p>
+            <a
+              id="dl-mac"
+              class="btn btn--primary btn--full"
+              href="https://github.com/nikoladorcol/TinyDAW/releases"
+            >
+              Download for macOS (.zip)
+            </a>
+            <p class="dl-card__note" id="dl-mac-meta">
+              Beta builds are ad-hoc signed — right-click → Open on first launch if Gatekeeper asks.
+            </p>
+          </article>
+
+          <!-- Windows -->
+          <article class="dl-card" id="dl-card-win">
+            <div class="dl-card__head">
+              <h3>Windows</h3>
+              <span class="dl-card__arch">64-bit Portable (.exe)</span>
+            </div>
+            <p class="dl-card__desc">
+              Single self-contained <code>.exe</code> with static runtime, WASAPI audio, and native
+              WASAPI Process Loopback.
+            </p>
+            <a
+              id="dl-win"
+              class="btn btn--primary btn--full"
+              href="https://github.com/nikoladorcol/TinyDAW/releases"
+            >
+              Download for Windows (.exe)
+            </a>
+            <p class="dl-card__note" id="dl-win-meta">
+              Zero DLLs or installation required — double-click and run from anywhere.
+            </p>
+          </article>
+
+          <!-- Linux -->
+          <article class="dl-card" id="dl-card-linux">
+            <div class="dl-card__head">
+              <h3>Linux</h3>
+              <span class="dl-card__arch">x86_64 (.tar.gz)</span>
+            </div>
+            <p class="dl-card__desc">
+              Native ALSA / PulseAudio / PipeWire executable archive bundled with the User Guide
+              and GPL-3.0 license.
+            </p>
+            <a
+              id="dl-linux"
+              class="btn btn--primary btn--full"
+              href="https://github.com/nikoladorcol/TinyDAW/releases"
+            >
+              Download for Linux (.tar.gz)
+            </a>
+            <p class="dl-card__note" id="dl-linux-meta">
+              Extract archive and run <code>./tinydaw</code>.
+            </p>
+          </article>
+        </div>
+
+        <div class="download-footer">
+          <a href="https://github.com/nikoladorcol/TinyDAW/releases" target="_blank" rel="noopener">
+            Browse all releases &amp; changelogs on GitHub →
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Support / Patreon Section (Audio Klub) -->
+    <section class="section section--support" id="support">
+      <div class="container">
+        <div class="support-box">
+          <div class="support-box__copy">
+            <span class="eyebrow eyebrow--warm">COMMUNITY &amp; DONATIONS</span>
+            <h2>Support Audio Klub — where TinyDAW started.</h2>
+            <p>
+              <strong>TinyDAW</strong> is completely free, open-source (GPL-3.0), and has no
+              subscriptions, paywalls, or locked features. It grew out of
+              <a href="https://www.audioklub.org/en.html" target="_blank" rel="noopener"><strong>Audio Klub</strong></a>,
+              an independent audio &amp; radio community dedicated to sound culture, education, and
+              open studio tools.
+            </p>
+            <p>
+              If TinyDAW saves you time in the studio, newsroom, or podcast workflow, consider
+              supporting the organization where it all began on Patreon. Every contribution directly
+              helps sustain Audio Klub and ongoing TinyDAW development.
+            </p>
+          </div>
+
+          <div class="support-box__actions">
+            <a
+              class="btn btn--patreon btn--lg btn--full"
+              href="https://www.patreon.com/cw/AudioKlub/membership"
+              target="_blank"
+              rel="noopener"
+            >
+              <span class="heart" aria-hidden="true">♥</span>
+              Support Audio Klub on Patreon
+            </a>
+            <a
+              class="btn btn--secondary btn--full"
+              href="https://www.audioklub.org/en.html"
+              target="_blank"
+              rel="noopener"
+            >
+              Visit audioklub.org →
+            </a>
+            <p class="support-box__note">
+              Cancel anytime on Patreon • TinyDAW always stays 100% free &amp; open-source.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer__inner">
+      <div class="footer__brand">
+        <img src="assets/tinydaw-icon.png" alt="TinyDAW" width="24" height="24" />
+        <span><strong>TinyDAW</strong> • Open-source under GPL-3.0</span>
+      </div>
+      <div class="footer__links">
+        <a href="https://github.com/nikoladorcol/TinyDAW" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/nikoladorcol/TinyDAW/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/nikoladorcol/TinyDAW/blob/main/TinyDAW_User_Guide.md" target="_blank" rel="noopener">User Guide</a>
+        <a href="https://www.audioklub.org/en.html" target="_blank" rel="noopener">Audio Klub</a>
+        <a href="https://www.patreon.com/cw/AudioKlub/membership" target="_blank" rel="noopener">Patreon</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

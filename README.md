@@ -9,11 +9,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nikoladorcol/OBAE/releases/latest"><strong>⬇ Download Latest Release (macOS • Windows • Linux)</strong></a>
+  <a href="https://tinydaw.com"><strong>🌐 Website (tinydaw.com)</strong></a>
+  &nbsp;•&nbsp;
+  <a href="https://github.com/nikoladorcol/TinyDAW/releases/latest"><strong>⬇ Download Latest Release</strong></a>
   &nbsp;•&nbsp;
   <a href="TinyDAW_User_Guide.md"><strong>📖 User Guide</strong></a>
   &nbsp;•&nbsp;
-  <a href="LICENSE"><strong>⚖️ GPL-3.0 License</strong></a>
+  <a href="https://www.patreon.com/cw/AudioKlub/membership"><strong>❤️ Support on Patreon</strong></a>
+  &nbsp;•&nbsp;
+  <a href="LICENSE"><strong>⚖️ GPL-3.0</strong></a>
 </p>
 
 ---
@@ -63,7 +67,7 @@
 
 ## Download
 
-Pre-built binaries for **macOS (Apple Silicon)**, **Windows (64-bit portable `.exe`)**, and **Linux (`x86_64`)** are published on the [**Releases**](https://github.com/nikoladorcol/OBAE/releases) page.
+Pre-built binaries for **macOS (Apple Silicon)**, **Windows (64-bit portable `.exe`)**, and **Linux (`x86_64`)** are published on [**tinydaw.com**](https://tinydaw.com) and the [**GitHub Releases**](https://github.com/nikoladorcol/TinyDAW/releases) page.
 
 - **Windows:** Download `TinyDAW-*-Windows-x64.exe` and double-click — 100% portable, no installer or DLLs required.
 - **macOS:** Download and unzip `TinyDAW-*-macOS-AppleSilicon.zip`, drag `TinyDAW.app` to Applications. *(Since beta builds are ad-hoc signed, right-click → Open on first launch if macOS Gatekeeper asks.)*
@@ -106,6 +110,10 @@ cargo test
 ## Documentation
 
 Read the full [**TinyDAW User Guide**](TinyDAW_User_Guide.md) (also accessible offline inside TinyDAW via **`Help → TinyDAW User Guide...`** and **`Help → TinyDAW Keyboard Shortcuts (F1)`**).
+
+## Support the Community
+
+TinyDAW is 100% free and open-source. If it helps your radio, podcast, or studio workflow, you can support [**Audio Klub**](https://www.audioklub.org/en.html) — the independent audio community where TinyDAW started — on [**Patreon**](https://www.patreon.com/cw/AudioKlub/membership).
 
 ## License
 
