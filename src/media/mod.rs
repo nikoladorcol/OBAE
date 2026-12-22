@@ -212,7 +212,7 @@ pub fn resample_audio(
 }
 
 /// Supported export container / codec formats.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExportFormat {
     Wav,
     Mp3,
@@ -252,7 +252,7 @@ impl ExportFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WavBitDepth {
     Int16,
     Int24,
@@ -269,7 +269,7 @@ impl WavBitDepth {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExportChannels {
     KeepOriginal,
     Stereo,
@@ -288,7 +288,7 @@ impl ExportChannels {
 
 /// Configurable broadcast export settings.
 /// Default: **WAV 48 kHz / 24-bit PCM**, preserving clip's original Mono/Stereo layout.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExportOptions {
     pub format: ExportFormat,
     pub sample_rate: u32,

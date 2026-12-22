@@ -5,8 +5,8 @@ use crate::dsp::{
 };
 use crate::media;
 use crate::model::{
-    db_to_linear, pan_gains, AudioBuffer, AutomationCurve, ClipListItem, Marker, RecordMode, Track,
-    TrackClip, DEFAULT_TRACKS, MAX_TRACKS,
+    db_to_linear, pan_gains, AudioBuffer, AutomationCurve, ClipFxSettings, ClipListItem, Marker,
+    RecordMode, Track, TrackClip, DEFAULT_TRACKS, MAX_TRACKS,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,6 +563,7 @@ impl Project {
             auto_fade_out: false,
             group_id: None,
             muted: false,
+            fx: ClipFxSettings::default(),
         });
         self.tracks[track_idx].sort_clips();
         self.apply_overlap_crossfades_on_track(track_idx);
@@ -1069,6 +1070,7 @@ impl Project {
             auto_fade_out: false,
             group_id: None,
             muted: false,
+            fx: ClipFxSettings::default(),
         });
         self.tracks[t].sort_clips();
         true
@@ -1203,9 +1205,18 @@ impl Project {
 
         let is_stereo = valid_indices.iter().any(|&ti| {
             (apply_automation
-                && (self.tracks[ti].reverb.is_active() || self.tracks[ti].delay.is_active()))
+                && (self.tracks[ti].reverb.is_active()
+                    || self.tracks[ti].delay.is_active()
+                    || self.tracks[ti].pan.abs() > 1e-4))
                 || self.tracks[ti].clips.iter().any(|c| {
-                    c.timeline_end() > start && c.timeline_start < end && c.source.is_stereo()
+                    c.timeline_end() > start
+                        && c.timeline_start < end
+                        && (c.source.is_stereo()
+                            || (apply_automation
+                                && c.fx.enabled
+                                && (c.fx.pan.abs() > 1e-4
+                                    || c.fx.delay.is_active()
+                                    || c.fx.reverb.is_active())))
                 })
         });
 
@@ -1232,13 +1243,39 @@ impl Project {
                     || track.delay.is_active()
                     || track.reverb.is_active());
             let (pan_l, pan_r) = pan_gains(track.pan);
+            let mut clip_dsps: HashMap<u64, TrackChannelDsp> = HashMap::new();
+            for c in &track.clips {
+                if c.fx.has_dsp() {
+                    clip_dsps.insert(c.id, TrackChannelDsp::new(self.sample_rate));
+                }
+            }
 
             for (i, pos) in (start..end).enumerate() {
                 let mut l = 0.0_f32;
                 let mut r = 0.0_f32;
                 for c in &track.clips {
                     if pos >= c.timeline_start && pos < c.timeline_end() {
-                        if let Some((cl, cr)) = c.sample_lr_at_timeline(pos) {
+                        if let Some((mut cl, mut cr)) = c.sample_lr_at_timeline(pos) {
+                            if apply_automation && c.fx.is_active() {
+                                if c.fx.pan.abs() > 0.005 {
+                                    let (cpl, cpr) = pan_gains(c.fx.pan);
+                                    cl *= cpl;
+                                    cr *= cpr;
+                                }
+                                if let Some(cdsp) = clip_dsps.get_mut(&c.id) {
+                                    let (dl, dr) = cdsp.process_sample_full(
+                                        cl,
+                                        cr,
+                                        c.fx.eq,
+                                        c.fx.comp,
+                                        TrackSoftLimiterSettings::default(),
+                                        c.fx.delay,
+                                        c.fx.reverb,
+                                    );
+                                    cl = dl;
+                                    cr = dr;
+                                }
+                            }
                             l += cl;
                             r += cr;
                         }
@@ -1303,9 +1340,18 @@ impl Project {
             return AudioBuffer::new(id, name.to_string(), self.sample_rate, Vec::new(), None);
         }
         let track = &self.tracks[track_idx];
-        let is_stereo = track.clips.iter().any(|c| {
-            c.timeline_end() > start && c.timeline_start < end && c.source.is_stereo()
-        });
+        let is_stereo = (apply_automation
+            && (track.reverb.is_active() || track.delay.is_active() || track.pan.abs() > 1e-4))
+            || track.clips.iter().any(|c| {
+                c.timeline_end() > start
+                    && c.timeline_start < end
+                    && (c.source.is_stereo()
+                        || (apply_automation
+                            && c.fx.enabled
+                            && (c.fx.pan.abs() > 1e-4
+                                || c.fx.delay.is_active()
+                                || c.fx.reverb.is_active())))
+            });
 
         let mut left = vec![0.0_f32; len];
         let mut right = if is_stereo {
@@ -1320,12 +1366,38 @@ impl Project {
             1.0
         };
         let mut dsp = TrackChannelDsp::new(self.sample_rate);
+        let mut clip_dsps: HashMap<u64, TrackChannelDsp> = HashMap::new();
+        for c in &track.clips {
+            if c.fx.has_dsp() {
+                clip_dsps.insert(c.id, TrackChannelDsp::new(self.sample_rate));
+            }
+        }
 
         for (i, pos) in (start..end).enumerate() {
             let mut l = 0.0_f32;
             let mut r = 0.0_f32;
             for c in &track.clips {
-                if let Some((cl, cr)) = c.sample_lr_at_timeline(pos) {
+                if let Some((mut cl, mut cr)) = c.sample_lr_at_timeline(pos) {
+                    if apply_automation && c.fx.is_active() {
+                        if c.fx.pan.abs() > 0.005 {
+                            let (cpl, cpr) = pan_gains(c.fx.pan);
+                            cl *= cpl;
+                            cr *= cpr;
+                        }
+                        if let Some(cdsp) = clip_dsps.get_mut(&c.id) {
+                            let (dl, dr) = cdsp.process_sample_full(
+                                cl,
+                                cr,
+                                c.fx.eq,
+                                c.fx.comp,
+                                TrackSoftLimiterSettings::default(),
+                                c.fx.delay,
+                                c.fx.reverb,
+                            );
+                            cl = dl;
+                            cr = dr;
+                        }
+                    }
                     l += cl;
                     r += cr;
                 }
@@ -1393,8 +1465,15 @@ impl Project {
                 || track.slm.is_active()
                 || track.limiter.is_active()
                 || track.delay.is_active()
-                || track.reverb.is_active();
+                || track.reverb.is_active()
+                || track.clips.iter().any(|c| c.fx.is_active());
             let (pan_l, pan_r) = pan_gains(track.pan);
+            let mut clip_dsps: HashMap<u64, TrackChannelDsp> = HashMap::new();
+            for c in &track.clips {
+                if c.fx.has_dsp() {
+                    clip_dsps.insert(c.id, TrackChannelDsp::new(self.sample_rate));
+                }
+            }
 
             if !has_dsp {
                 for c in &track.clips {
@@ -1410,13 +1489,33 @@ impl Project {
                     }
                 }
             } else {
-                // Stateful sample-by-sample pass so EQ & 1:2.4 Compressor match real-time playback 100%!
+                // Stateful sample-by-sample pass so Clip FX + Track DSP match real-time playback 100%!
                 for pos in 0..end {
                     let mut tl = 0.0_f32;
                     let mut tr = 0.0_f32;
                     for c in &track.clips {
                         if pos >= c.timeline_start && pos < c.timeline_end() {
-                            if let Some((cl, cr)) = c.sample_lr_at_timeline(pos) {
+                            if let Some((mut cl, mut cr)) = c.sample_lr_at_timeline(pos) {
+                                if c.fx.is_active() {
+                                    if c.fx.pan.abs() > 0.005 {
+                                        let (cpl, cpr) = pan_gains(c.fx.pan);
+                                        cl *= cpl;
+                                        cr *= cpr;
+                                    }
+                                    if let Some(cdsp) = clip_dsps.get_mut(&c.id) {
+                                        let (dl, dr) = cdsp.process_sample_full(
+                                            cl,
+                                            cr,
+                                            c.fx.eq,
+                                            c.fx.comp,
+                                            TrackSoftLimiterSettings::default(),
+                                            c.fx.delay,
+                                            c.fx.reverb,
+                                        );
+                                        cl = dl;
+                                        cr = dr;
+                                    }
+                                }
                                 tl += cl;
                                 tr += cr;
                             }
@@ -1488,9 +1587,19 @@ impl Project {
             .collect();
 
         let is_stereo = valid_indices.iter().any(|&ti| {
-            (apply_automation && (tracks[ti].reverb.is_active() || tracks[ti].delay.is_active()))
+            (apply_automation
+                && (tracks[ti].reverb.is_active()
+                    || tracks[ti].delay.is_active()
+                    || tracks[ti].pan.abs() > 1e-4))
                 || tracks[ti].clips.iter().any(|c| {
-                    c.timeline_end() > start && c.timeline_start < end && c.source.is_stereo()
+                    c.timeline_end() > start
+                        && c.timeline_start < end
+                        && (c.source.is_stereo()
+                            || (apply_automation
+                                && c.fx.enabled
+                                && (c.fx.pan.abs() > 1e-4
+                                    || c.fx.delay.is_active()
+                                    || c.fx.reverb.is_active())))
                 })
         });
 
@@ -1520,6 +1629,12 @@ impl Project {
                     || track.delay.is_active()
                     || track.reverb.is_active());
             let (pan_l, pan_r) = pan_gains(track.pan);
+            let mut clip_dsps: HashMap<u64, TrackChannelDsp> = HashMap::new();
+            for c in &track.clips {
+                if c.fx.has_dsp() {
+                    clip_dsps.insert(c.id, TrackChannelDsp::new(sample_rate));
+                }
+            }
             let base_done = t_step as u64 * len as u64;
 
             for (i, pos) in (start..end).enumerate() {
@@ -1534,7 +1649,27 @@ impl Project {
                 let mut r = 0.0_f32;
                 for c in &track.clips {
                     if pos >= c.timeline_start && pos < c.timeline_end() {
-                        if let Some((cl, cr)) = c.sample_lr_at_timeline(pos) {
+                        if let Some((mut cl, mut cr)) = c.sample_lr_at_timeline(pos) {
+                            if apply_automation && c.fx.is_active() {
+                                if c.fx.pan.abs() > 0.005 {
+                                    let (cpl, cpr) = pan_gains(c.fx.pan);
+                                    cl *= cpl;
+                                    cr *= cpr;
+                                }
+                                if let Some(cdsp) = clip_dsps.get_mut(&c.id) {
+                                    let (dl, dr) = cdsp.process_sample_full(
+                                        cl,
+                                        cr,
+                                        c.fx.eq,
+                                        c.fx.comp,
+                                        TrackSoftLimiterSettings::default(),
+                                        c.fx.delay,
+                                        c.fx.reverb,
+                                    );
+                                    cl = dl;
+                                    cr = dr;
+                                }
+                            }
                             l += cl;
                             r += cr;
                         }
@@ -1997,6 +2132,7 @@ impl Project {
                 auto_fade_out: false,
                 group_id: None,
                 muted: false,
+                fx: ClipFxSettings::default(),
             });
             self.tracks[track_idx].sort_clips();
         }
@@ -2669,6 +2805,98 @@ impl Project {
         self.apply_overlap_crossfades_on_track(track_idx);
     }
 
+    /// Export a clip's exact audio region played in REVERSE into the Clip List (`"<name>_REV"`).
+    /// Returns `Some((clip_list_id, name))` on success.
+    pub fn export_clip_reversed_to_clip_list(
+        &mut self,
+        track_idx: usize,
+        clip_id: u64,
+    ) -> Option<(u64, String)> {
+        let clip = self
+            .tracks
+            .get(track_idx)?
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)?
+            .clone();
+        let len = clip.length as usize;
+        if len == 0 {
+            return None;
+        }
+        let is_stereo = clip.source.right.is_some();
+        let mut left = Vec::with_capacity(len);
+        let mut right = if is_stereo {
+            Some(Vec::with_capacity(len))
+        } else {
+            None
+        };
+        let off = clip.source_offset as usize;
+        for rel in (0..len).rev() {
+            let idx = off + rel;
+            let (sl, sr) = clip.source.sample_lr(idx);
+            left.push((sl * clip.gain_linear).clamp(-1.0, 1.0));
+            if let Some(ref mut rv) = right {
+                rv.push((sr * clip.gain_linear).clamp(-1.0, 1.0));
+            }
+        }
+        let buf_id = self.alloc_id();
+        let rev_name = format!("{}_REV", clip.name);
+        let buf = Arc::new(AudioBuffer::new(
+            buf_id,
+            rev_name.clone(),
+            self.sample_rate,
+            left,
+            right,
+        ));
+        let item_id = self.add_to_clip_list(buf, Some(rev_name.clone()), None);
+        Some((item_id, rev_name))
+    }
+
+    /// LEFT MONO Override (`use_right = false`) or RIGHT MONO Override (`use_right = true`):
+    /// Immediately replaces the clip's audio in-place (1 Undo step) with dual-mono copies of
+    /// its Left or Right channel (`L -> L+R` or `R -> L+R`).
+    pub fn override_clip_mono_in_place(
+        &mut self,
+        track_idx: usize,
+        clip_id: u64,
+        use_right: bool,
+    ) -> bool {
+        let Some(clip_pos) = self
+            .tracks
+            .get(track_idx)
+            .and_then(|tr| tr.clips.iter().position(|c| c.id == clip_id))
+        else {
+            return false;
+        };
+        let clip = self.tracks[track_idx].clips[clip_pos].clone();
+        let len = clip.length as usize;
+        if len == 0 {
+            return false;
+        }
+        let off = clip.source_offset as usize;
+        let mut mono = Vec::with_capacity(len);
+        for rel in 0..len {
+            let idx = off + rel;
+            let (sl, sr) = clip.source.sample_lr(idx);
+            mono.push(if use_right { sr } else { sl });
+        }
+        self.push_undo();
+        let buf_id = self.alloc_id();
+        let tag = if use_right { "R-MONO" } else { "L-MONO" };
+        let new_buf = Arc::new(AudioBuffer::new(
+            buf_id,
+            format!("{} [{}]", clip.name, tag),
+            self.sample_rate,
+            mono.clone(),
+            Some(mono), // Dual-mono: two identical Left or two identical Right channels!
+        ));
+        let target = &mut self.tracks[track_idx].clips[clip_pos];
+        target.source = new_buf;
+        target.source_offset = 0;
+        target.length = len as u64;
+        true
+    }
+
     /// Split `clip_id` on `track_idx` at `[sel_start, sel_end)` into Left / Middle / Right clips
     /// in a single Undo step so the selected segment immediately becomes an independent movable clip.
     /// Returns `Some((mid_clip_id, mid_start, mid_end))` if a split occurred.
@@ -2750,6 +2978,7 @@ impl Project {
             auto_fade_out: false,
             group_id: None,
             muted: orig.muted,
+            fx: orig.fx,
         };
         self.tracks[track_idx].clips.push(mid_clip);
 
@@ -2772,6 +3001,7 @@ impl Project {
                 auto_fade_out: orig.auto_fade_out,
                 group_id: orig.group_id,
                 muted: orig.muted,
+                fx: orig.fx,
             };
             self.tracks[track_idx].clips.push(right_clip);
         }
@@ -2882,6 +3112,7 @@ impl Project {
                 auto_fade_out: orig.auto_fade_out,
                 group_id: right_gid,
                 muted: orig.muted,
+                fx: orig.fx,
             };
 
             self.tracks[ti].clips.push(left_clip);
@@ -2907,13 +3138,19 @@ impl Project {
     /// Save the project as `<projekat>/<projekat>.obae` with WAV assets in `<projekat>/media/`.
     /// Returns the resolved `.obae` project file path.
     pub fn save_project(&mut self, target_path: &Path) -> Result<PathBuf, String> {
-        let is_obae_file = target_path
+        let is_proj_file = target_path
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("obae"))
+            .map(|e| e.eq_ignore_ascii_case("tdaw") || e.eq_ignore_ascii_case("obae"))
             .unwrap_or(false);
+        let save_ext = target_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.eq_ignore_ascii_case("obae") || e.eq_ignore_ascii_case("tdaw"))
+            .unwrap_or("tdaw")
+            .to_lowercase();
 
-        let (proj_dir, proj_file, name) = if is_obae_file {
+        let (proj_dir, proj_file, name) = if is_proj_file {
             let stem = target_path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -2931,7 +3168,7 @@ impl Project {
             } else {
                 parent.join(&stem)
             };
-            let file = dir.join(format!("{}.obae", stem));
+            let file = dir.join(format!("{}.{}", stem, save_ext));
             (dir, file, stem)
         } else {
             let dir = target_path.to_path_buf();
@@ -2941,7 +3178,7 @@ impl Project {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Project")
                 .to_string();
-            let file = dir.join(format!("{}.obae", stem));
+            let file = dir.join(format!("{}.tdaw", stem));
             (dir, file, stem)
         };
 
@@ -2987,6 +3224,7 @@ impl Project {
                     auto_fade_out: c.auto_fade_out,
                     group_id: c.group_id,
                     muted: c.muted,
+                    fx: c.fx,
                 });
             }
             s_tracks.push(SerTrack {
@@ -3051,7 +3289,7 @@ impl Project {
         Ok(proj_file)
     }
 
-    /// Load a project from either a `.obae` (or legacy `project.json`) file OR a project folder.
+    /// Load a project from either a `.tdaw` / `.obae` (or legacy `project.json`) file OR a project folder.
     pub fn load_project(path: &Path) -> Result<Self, String> {
         let (proj_dir, json_path) = if path.is_file() {
             let dir = path
@@ -3061,33 +3299,34 @@ impl Project {
             (dir, path.to_path_buf())
         } else {
             let dir = path.to_path_buf();
+            let stem_tdaw = dir
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| dir.join(format!("{}.tdaw", s)));
             let stem_obae = dir
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .map(|s| dir.join(format!("{}.obae", s)));
-            let found_file = if let Some(ref p) = stem_obae {
-                if p.is_file() {
-                    Some(p.clone())
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-            .or_else(|| {
-                fs::read_dir(&dir).ok().and_then(|rd| {
-                    rd.filter_map(|e| e.ok())
-                        .map(|e| e.path())
-                        .find(|p| {
-                            p.is_file()
-                                && p.extension()
-                                    .and_then(|x| x.to_str())
-                                    .map(|x| x.eq_ignore_ascii_case("obae"))
-                                    .unwrap_or(false)
-                        })
+            let found_file = stem_tdaw
+                .filter(|p| p.is_file())
+                .or_else(|| stem_obae.filter(|p| p.is_file()))
+                .or_else(|| {
+                    fs::read_dir(&dir).ok().and_then(|rd| {
+                        rd.filter_map(|e| e.ok())
+                            .map(|e| e.path())
+                            .find(|p| {
+                                p.is_file()
+                                    && p.extension()
+                                        .and_then(|x| x.to_str())
+                                        .map(|x| {
+                                            x.eq_ignore_ascii_case("tdaw")
+                                                || x.eq_ignore_ascii_case("obae")
+                                        })
+                                        .unwrap_or(false)
+                            })
+                    })
                 })
-            })
-            .unwrap_or_else(|| dir.join("project.json"));
+                .unwrap_or_else(|| dir.join("project.json"));
             (dir, found_file)
         };
 
@@ -3173,6 +3412,7 @@ impl Project {
                     auto_fade_out: sc.auto_fade_out,
                     group_id: sc.group_id,
                     muted: sc.muted,
+                    fx: sc.fx,
                 });
             }
             tr.sort_clips();
@@ -3280,6 +3520,8 @@ struct SerClip {
     group_id: Option<u64>,
     #[serde(default)]
     muted: bool,
+    #[serde(default)]
+    fx: ClipFxSettings,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -4268,5 +4510,100 @@ mod tests {
             assert!(or.abs() <= ceil_lin + 1e-4);
         }
         assert!(dsp.last_lim_gr_db > 4.0);
+    }
+
+    #[test]
+    fn test_clip_fx_pan_eq_and_tdaw_roundtrip() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        let tone = Arc::new(AudioBuffer::new(1, "ClipFXTest".into(), sr, vec![0.5; 4800], None));
+        proj.insert_buffer_on_track(0, 0, tone, "ClipFXTest".into());
+        {
+            let clip = &mut proj.tracks[0].clips[0];
+            clip.fx.pan = -1.0; // Hard Left
+            clip.fx.eq.enabled = true;
+            clip.fx.eq.mid_db = 3.0;
+            assert!(clip.fx.is_active());
+            assert!(clip.fx.has_dsp());
+        }
+
+        // Offline render respects per-clip Pan (L loud, R silent!)
+        let rendered = proj.render_track_range(0, 0, 4800, true, "fx_chk");
+        let l_peak = rendered.left[2000..4000]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f32, f32::max);
+        let r_peak = rendered
+            .right
+            .as_ref()
+            .expect("stereo output when panned")[2000..4000]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f32, f32::max);
+        assert!(l_peak > 0.3, "Hard-left Clip FX pan should keep L strong (got {})", l_peak);
+        assert!(r_peak < 1e-3, "Hard-left Clip FX pan should silence R (got {})", r_peak);
+
+        // Master bypass (`fx.enabled = false`) disables Clip FX cleanly while preserving settings!
+        proj.tracks[0].clips[0].fx.enabled = false;
+        assert!(!proj.tracks[0].clips[0].fx.is_active());
+        assert!(proj.tracks[0].clips[0].fx.has_any_configured());
+        let bypassed = proj.render_track_range(0, 0, 4800, true, "fx_byp");
+        assert!(bypassed.right.is_none(), "Bypassed mono clip FX should stay mono");
+        proj.tracks[0].clips[0].fx.enabled = true;
+        assert!(proj.tracks[0].clips[0].fx.is_active());
+
+        // Save & load `.tdaw` roundtrip preserves Clip FX!
+        let tmp = std::env::temp_dir().join("tinydaw_clip_fx_roundtrip");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let saved = proj.save_project(&tmp.join("Session.tdaw")).expect("save .tdaw");
+        assert!(saved.to_string_lossy().ends_with("Session.tdaw"));
+        let loaded = Project::load_project(&saved).expect("load .tdaw");
+        let lclip = &loaded.tracks[0].clips[0];
+        assert!((lclip.fx.pan - (-1.0)).abs() < 1e-5);
+        assert!(lclip.fx.eq.enabled);
+        assert!((lclip.fx.eq.mid_db - 3.0).abs() < 1e-5);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_clip_reverse_export_and_mono_override_in_place() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        let left = vec![0.1, 0.2, 0.3, 0.4, 0.5];
+        let right = vec![-0.9, -0.8, -0.7, -0.6, -0.5];
+        let buf = Arc::new(AudioBuffer::new(1, "StereoClip".into(), sr, left, Some(right)));
+        proj.insert_buffer_on_track(0, 0, buf, "StereoClip".into());
+        let cid = proj.tracks[0].clips[0].id;
+
+        // 1. Export Reversed to Clip List
+        let (rev_id, rev_name) = proj
+            .export_clip_reversed_to_clip_list(0, cid)
+            .expect("reverse export");
+        assert!(rev_name.ends_with("_REV"));
+        let rev_item = proj.clip_list.iter().find(|c| c.id == rev_id).unwrap();
+        assert!((rev_item.buffer.left[0] - 0.5).abs() < 1e-5);
+        assert!((rev_item.buffer.left[4] - 0.1).abs() < 1e-5);
+        assert!((rev_item.buffer.right.as_ref().unwrap()[0] - (-0.5)).abs() < 1e-5);
+        assert!((rev_item.buffer.right.as_ref().unwrap()[4] - (-0.9)).abs() < 1e-5);
+
+        // 2. LEFT MONO Override (in-place dual-mono L -> L+R)
+        assert!(proj.override_clip_mono_in_place(0, cid, false));
+        {
+            let c = &proj.tracks[0].clips[0];
+            assert!((c.source.left[0] - 0.1).abs() < 1e-5);
+            assert!((c.source.right.as_ref().unwrap()[0] - 0.1).abs() < 1e-5);
+        }
+
+        // Undo restores original stereo right channel (-0.9)
+        assert!(proj.undo());
+        assert!((proj.tracks[0].clips[0].source.right.as_ref().unwrap()[0] - (-0.9)).abs() < 1e-5);
+
+        // 3. RIGHT MONO Override (in-place dual-mono R -> L+R)
+        assert!(proj.override_clip_mono_in_place(0, cid, true));
+        {
+            let c = &proj.tracks[0].clips[0];
+            assert!((c.source.left[0] - (-0.9)).abs() < 1e-5);
+            assert!((c.source.right.as_ref().unwrap()[0] - (-0.9)).abs() < 1e-5);
+        }
     }
 }

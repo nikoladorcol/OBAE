@@ -1,10 +1,10 @@
 [package]
-name = "obae"
-version = "1.0.7-beta"
+name = "tinydaw"
+version = "1.0.8-beta"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/nikoladorcol/OBAE"
-description = "OBAE (Open Broadcast Audio Editor) — modern standalone 2-to-16 track radio recording & fast editing workstation"
+description = "TinyDAW — modern standalone 1-to-16 track audio recording & fast editing workstation"
 
 [dependencies]
 eframe = "0.29"

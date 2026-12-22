@@ -2274,27 +2274,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "obae"
-version = "1.0.7-beta"
-dependencies = [
- "arc-swap",
- "cpal",
- "eframe",
- "egui",
- "hound",
- "parking_lot",
- "rfd",
- "rtrb",
- "rubato",
- "serde",
- "serde_json",
- "shine-rs",
- "symphonia",
- "windows 0.58.0",
- "windows-core 0.58.0",
-]
-
-[[package]]
 name = "objc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3734,6 +3713,27 @@ dependencies = [
  "arrayref",
  "bytemuck",
  "strict-num",
+]
+
+[[package]]
+name = "tinydaw"
+version = "1.0.8-beta"
+dependencies = [
+ "arc-swap",
+ "cpal",
+ "eframe",
+ "egui",
+ "hound",
+ "parking_lot",
+ "rfd",
+ "rtrb",
+ "rubato",
+ "serde",
+ "serde_json",
+ "shine-rs",
+ "symphonia",
+ "windows 0.58.0",
+ "windows-core 0.58.0",
 ]
 
 [[package]]

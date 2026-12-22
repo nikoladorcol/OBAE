@@ -57,14 +57,17 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("I  /  O", "Fade In  /  Fade Out on Selection"),
             ("Q", "Open Peak Normalize Dialog"),
             ("Double-Click / ⌥Click", "Add / Delete Volume Automation Dot (Playhead keeps rolling in Play)"),
-            ("⌃Click (on automation dot)", "Reset Volume Automation Dot to 0.0 dB"),
+            ("⌃Click (on automation dot)", "Instantly Reset Volume Automation Dot to 0.0 dB"),
             ("⌥M", "Mute / Unmute Selected Clip (or Clip Group)"),
+            ("FX Button (in clip header)", "Open Per-Clip Processing (Pan, EQ, CMP, DLY, RVB)"),
             ("Drag Clip Bottom Corners", "Non-destructive Clip Trim / Shrink-Resize (Start & End)"),
             ("⌘ + Drag (in waveform)", "Marquee Multi-Select Automation Dots (⌫ to delete)"),
-            ("⇧ + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
+            ("⇧ + Drag (on clip)", "Move Clip across tracks with LOCKED horizontal time position"),
             ("⌥ + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
             ("⌥ + Click (on clips)", "Multi-select clips across tracks → Group / Synced Move & Delete"),
-            ("Right-Click Clip / Marker", "Remove from Clip Group / Ungroup  •  Delete All Markers"),
+            ("Right-Click Clip / Marker", "Clip FX, Reverse to Clip List, L/R Mono Override, Groups, Delete Markers"),
+            ("Drop File / Clip on STEREO OUT", "Create New Track & place audio at exact drop position"),
+            ("Exit Modal: S / D / C", "Keyboard select Save / Don't Save / Cancel on unsaved quit"),
             ("⌘ + ⇧ + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
             ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
@@ -82,7 +85,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("⇧F9 (or ⌥⌘C)", "Copy Inverted Selection → Clip List"),
             ("F11 (or ⌘I)  /  F12 (or ⇧⌘E)", "Import to Clip List  /  Export from Clip List"),
             ("F2  /  ⌥Space", "Rename Selected Clip  /  Play-Stop Clip List Preview"),
-            ("⌘N  /  ⌘O  /  ⌘S", "New Project  /  Open .obae Project  /  Save Project"),
+            ("⌘N  /  ⌘O  /  ⌘S", "New Project  /  Open .tdaw/.obae Project  /  Save Project"),
             ("F1", "Show / Hide Keyboard Shortcuts"),
         ],
     ),
@@ -141,14 +144,17 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("I  /  O", "Fade In  /  Fade Out on Selection"),
             ("Q", "Open Peak Normalize Dialog"),
             ("Double-Click / Alt+Click", "Add / Delete Volume Automation Dot (Playhead keeps rolling in Play)"),
-            ("Ctrl+Click (on automation dot)", "Reset Volume Automation Dot to 0.0 dB"),
+            ("Ctrl+Click (on automation dot)", "Instantly Reset Volume Automation Dot to 0.0 dB"),
             ("Alt+M", "Mute / Unmute Selected Clip (or Clip Group)"),
+            ("FX Button (in clip header)", "Open Per-Clip Processing (Pan, EQ, CMP, DLY, RVB)"),
             ("Drag Clip Bottom Corners", "Non-destructive Clip Trim / Shrink-Resize (Start & End)"),
             ("Ctrl + Drag (in waveform)", "Marquee Multi-Select Automation Dots (Backspace to delete)"),
-            ("Shift + Drag (on clip)", "Move Clip along track (or between tracks when Sync OFF)"),
+            ("Shift + Drag (on clip)", "Move Clip across tracks with LOCKED horizontal time position"),
             ("Alt + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
             ("Alt + Click (on clips)", "Multi-select clips across tracks → Group / Synced Move & Delete"),
-            ("Right-Click Clip / Marker", "Remove from Clip Group / Ungroup  •  Delete All Markers"),
+            ("Right-Click Clip / Marker", "Clip FX, Reverse to Clip List, L/R Mono Override, Groups, Delete Markers"),
+            ("Drop File / Clip on STEREO OUT", "Create New Track & place audio at exact drop position"),
+            ("Exit Modal: S / D / C", "Keyboard select Save / Don't Save / Cancel on unsaved quit"),
             ("Ctrl + Shift + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
             ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
@@ -166,7 +172,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Shift+F9 (or Alt+Ctrl+C)", "Copy Inverted Selection → Clip List"),
             ("F11 (or Ctrl+I)  /  F12 (or Shift+Ctrl+E)", "Import to Clip List  /  Export from Clip List"),
             ("F2  /  Alt+Space", "Rename Selected Clip  /  Play-Stop Clip List Preview"),
-            ("Ctrl+N  /  Ctrl+O  /  Ctrl+S", "New Project  /  Open .obae Project  /  Save Project"),
+            ("Ctrl+N  /  Ctrl+O  /  Ctrl+S", "New Project  /  Open .tdaw/.obae Project  /  Save Project"),
             ("F1", "Show / Hide Keyboard Shortcuts"),
         ],
     ),
@@ -180,7 +186,7 @@ pub fn draw_shortcuts_window(ctx: &Context, open: &mut bool) {
     } else {
         "Linux"
     };
-    egui::Window::new(format!("OBAE — Keyboard Shortcuts ({})", os_tag))
+    egui::Window::new(format!("TinyDAW — Keyboard Shortcuts ({})", os_tag))
         .open(open)
         .default_width(600.0)
         .default_height(520.0)
@@ -221,7 +227,7 @@ pub fn draw_shortcuts_window(ctx: &Context, open: &mut bool) {
 }
 
 // =============================================================================
-// 2. Complete In-App English User Guide (Help → OBAE User Guide)
+// 2. Complete In-App English User Guide (Help → TinyDAW User Guide)
 // =============================================================================
 
 const GUIDE_SECTIONS: &[&str] = &[
@@ -231,9 +237,9 @@ const GUIDE_SECTIONS: &[&str] = &[
     "4. Recording & Punch-In",
     "5. Timeline & Fast Editing",
     "6. Automation & Fades",
-    "7. Track & Master DSP",
+    "7. Track, Clip & Master DSP",
     "8. Clip List & Backup",
-    "9. Projects (.obae)",
+    "9. Projects & Settings",
     "10. Keyboard Shortcuts",
 ];
 
@@ -344,7 +350,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
     let start_key = if is_mac { "⌥↩" } else { "Ctrl+Enter" };
     let end_key = if is_mac { "⌘↩" } else { "Alt+Enter" };
 
-    egui::Window::new("OBAE — Open Broadcast Audio Editor  •  User Guide")
+    egui::Window::new("TinyDAW  •  User Guide")
         .open(open)
         .default_width(780.0)
         .default_height(540.0)
@@ -413,7 +419,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_h1(ui, "1. Introduction & Interface Overview");
                                 guide_p(
                                     ui,
-                                    "OBAE (Open Broadcast Audio Editor) is a standalone, cross-platform multi-track broadcast audio workstation designed for radio journalism, studio production, and ultra-fast voice editing on macOS and Windows.",
+                                    "TinyDAW is a standalone, cross-platform multi-track audio workstation designed for radio journalism, studio production, and ultra-fast voice editing on macOS and Windows.",
                                 );
                                 guide_h2(ui, "Main Workspace Areas");
                                 guide_bullet(
@@ -452,17 +458,17 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "On-Demand Hardware Input (Zero Mixer Feedback):",
-                                    "OBAE only opens your hardware audio interface's Capture stream while at least one hardware-routed track is armed (R). Disarming all tracks immediately closes the Capture stream — preventing hardware pass-through feedback on broadcast consoles (e.g., Lawo + Digigram) while editing or playing back.",
+                                    "TinyDAW only opens your hardware audio interface's Capture stream while at least one hardware-routed track is armed (R). Disarming all tracks immediately closes the Capture stream — preventing hardware pass-through feedback on broadcast consoles (e.g., Lawo + Digigram) while editing or playing back.",
                                 );
                                 guide_bullet(
                                     ui,
                                     "Software Input Monitoring:",
-                                    "Off by default for zero-latency console/hardware monitoring. Enable in Audio Devices only if monitoring live microphone input directly through OBAE.",
+                                    "Off by default for zero-latency console/hardware monitoring. Enable in Audio Devices only if monitoring live microphone input directly through TinyDAW.",
                                 );
-                                guide_h2(ui, "Loopback record (stereo) — Excludes OBAE's Own Playback");
+                                guide_h2(ui, "Loopback record (stereo) — Excludes TinyDAW's Own Playback");
                                 guide_p(
                                     ui,
-                                    "At the top of every track's Input dropdown, choose Loopback record (stereo) to digitally record all audio playing on your computer (browsers, MP3 players, Zoom/VoIP) without external virtual cables and without recording OBAE's own playback.",
+                                    "At the top of every track's Input dropdown, choose Loopback record (stereo) to digitally record all audio playing on your computer (browsers, MP3 players, Zoom/VoIP) without external virtual cables and without recording TinyDAW's own playback.",
                                 );
                                 guide_bullet(
                                     ui,
@@ -472,14 +478,14 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "Zero Console Loop:",
-                                    "When only Loopback record (stereo) tracks are armed, OBAE keeps the hardware interface input completely closed — so you can keep your PC fader raised on the console with zero feedback.",
+                                    "When only Loopback record (stereo) tracks are armed, TinyDAW keeps the hardware interface input completely closed — so you can keep your PC fader raised on the console with zero feedback.",
                                 );
                                 guide_tip(
                                     ui,
                                     if is_mac {
                                         "On macOS 14.2+, the first time you arm a PC Loopback track, macOS will request System Audio Recording permission once."
                                     } else {
-                                        "On Windows 10 (Build 20348+) and Windows 11, OBAE uses native WASAPI Process Loopback to exclude its own audio automatically."
+                                        "On Windows 10 (Build 20348+) and Windows 11, TinyDAW uses native WASAPI Process Loopback to exclude its own audio automatically."
                                     },
                                 );
                             }
@@ -560,7 +566,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "4. Punch-In from Next Marker (T → Space):",
-                                    "Drop a marker with M at the punch-in point, place Playhead earlier, press T (● ARM MARKER), then Space. OBAE plays pre-roll audio and punches into record seamlessly at the marker.",
+                                    "Drop a marker with M at the punch-in point, place Playhead earlier, press T (● ARM MARKER), then Space. TinyDAW plays pre-roll audio and punches into record seamlessly at the marker.",
                                 );
                                 guide_bullet(
                                     ui,
@@ -597,8 +603,18 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 );
                                 guide_bullet(
                                     ui,
-                                    &format!("{}Drag  /  {}{}Drag:", shf, cmd, shf),
-                                    "Move individual clip along track (or across tracks when SYNC is off)  /  Shift the entire track horizontally.",
+                                    &format!("{}Drag (Vertical-Locked Move)  /  {}{}Drag:", shf, cmd, shf),
+                                    "Hold Shift while dragging a clip (or Clip Group) to another track to keep its EXACT horizontal timeline position locked! Cmd/Ctrl+Shift+Drag shifts the entire track horizontally.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Direct Audio Import & Drop onto STEREO OUT:",
+                                    "Drop any audio file onto a track (or right-click any track position → Import Audio File Here...) to insert it directly at that timestamp AND automatically add it to the Clip List. Drop an OS audio file or Clip List item onto the bottom STEREO OUT strip to create a brand-new track at that exact drop position!",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Clip Reverse & Instant Left/Right Mono Override:",
+                                    "Right-click any clip → Clip Actions for Export Reversed to Clip List (creates a reversed copy in the Clip List) or LEFT MONO Override / RIGHT MONO Override (immediately converts the clip in-place to dual-mono L→L+R or R→L+R, fully undoable).",
                                 );
                                 guide_bullet(
                                     ui,
@@ -695,8 +711,14 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 );
                             }
                             6 => {
-                                guide_h1(ui, "7. Per-Track DSP & Stereo Out Master Bus");
-                                guide_h2(ui, "Per-Track Processing (Header EQ, CMP & SLM Buttons)");
+                                guide_h1(ui, "7. Per-Clip FX, Track DSP & Stereo Out Master Bus");
+                                guide_h2(ui, "Clip-Based Processing (Header FX Button on Every Clip)");
+                                guide_bullet(
+                                    ui,
+                                    "Per-Clip FX (Pan, 4-Band EQ, CMP, DLY, RVB):",
+                                    "Click the FX button in any clip's header bar (or right-click → Clip FX...) to apply independent Pan, 4-Band EQ, Compressor (1:2.4), Stereo Delay, and Stereo Reverb to that single clip. Whenever any Clip FX is active, the FX button glows amber-gold so processed clips stand out immediately on the timeline. Clip FX runs identically in real-time playback and offline renders and saves inside your project.",
+                                );
+                                guide_h2(ui, "Per-Track Processing (Header EQ, CMP, SLM & LIM Buttons)");
                                 guide_bullet(
                                     ui,
                                     "4-Band Broadcast EQ (EQ):",
@@ -725,7 +747,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_h2(ui, "Fixed STEREO OUT Master Bus (Bottom-Left)");
                                 guide_p(
                                     ui,
-                                    "All STEREO OUT processing runs identically in real-time playback AND offline Clip List / Mixdown exports, and is saved inside your .obae project:",
+                                    "All STEREO OUT processing runs identically in real-time playback AND offline Clip List / Mixdown exports, and is saved inside your .tdaw/.obae project:",
                                 );
                                 guide_bullet(ui, "Master Volume:", "Output bus gain (-∞ to +12 dB).");
                                 guide_bullet(ui, "Master EQ & CMP:", "Full-mix 3-band EQ and 1:2.4 glue compressor.");
@@ -769,28 +791,38 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_h2(ui, "Automatic Clip List Backup (File → Clip List Backup)");
                                 guide_p(
                                     ui,
-                                    "When enabled in the File menu, OBAE automatically creates a BACKUP/<d-m-y>/ folder right next to the OBAE application and saves a fast 96 kbps MP3 backup with a random filename for every clip exported to the Clip List (F9, Shift+F9, Make Mono).",
+                                    "When enabled in the File menu, TinyDAW automatically creates a BACKUP/<d-m-y>/ folder right next to the TinyDAW application and saves a fast 96 kbps MP3 backup with a random filename for every clip exported to the Clip List (F9, Shift+F9, Reverse, Make Mono).",
                                 );
                             }
                             8 => {
-                                guide_h1(ui, "9. Projects (.obae) & Media Assets");
+                                guide_h1(ui, "9. Projects (.tdaw / .obae) & Software Settings");
                                 guide_bullet(
                                     ui,
                                     &format!("Save / Save As ({}S):", cmd),
-                                    "Saving e.g. MorningShow.obae automatically creates a dedicated parent folder MorningShow/ containing MorningShow/MorningShow.obae and lossless 24-bit WAV assets inside MorningShow/media/.",
+                                    "Saving e.g. MorningShow.tdaw automatically creates a dedicated parent folder MorningShow/ containing MorningShow/MorningShow.tdaw and lossless 24-bit WAV assets inside MorningShow/media/.",
                                 );
                                 guide_bullet(
                                     ui,
                                     "Re-Saving:",
                                     &format!(
-                                        "Pressing {}S again overwrites MorningShow/MorningShow.obae directly without creating duplicate nested folders.",
+                                        "Pressing {}S again overwrites MorningShow/MorningShow.tdaw directly without creating duplicate nested folders.",
                                         cmd
                                     ),
                                 );
                                 guide_bullet(
                                     ui,
                                     &format!("Open Project ({}O):", cmd),
-                                    "Select any .obae project file directly (also compatible with legacy project.json folders).",
+                                    "Select any .tdaw or legacy .obae project file directly (also compatible with legacy project.json folders).",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Save / Load Software Settings (File Menu):",
+                                    "Save or load all TinyDAW software preferences (audio devices, input monitor, sample rate, audition length, X-Fade, record mode, snap, loop, normalize target, UI scale, view toggles, Clip List Backup, export options) as a portable JSON file — without saving projects or audio files.",
+                                );
+                                guide_bullet(
+                                    ui,
+                                    "Unsaved Exit Prompt (S / D / C):",
+                                    "When quitting with unsaved project changes, press S (Save), D (Don't Save), or C / Esc (Cancel) directly from the keyboard.",
                                 );
                                 guide_tip(
                                     ui,

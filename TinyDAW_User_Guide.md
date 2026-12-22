@@ -1,11 +1,11 @@
-# OBAE — Open Broadcast Audio Editor
+# TinyDAW
 ## Complete User Guide (v1.0 Beta)
 
 ---
 
 ## 1. Introduction & Interface Overview
 
-**OBAE (Open Broadcast Audio Editor)** is a fast, standalone, cross-platform multi-track broadcast audio workstation designed for radio journalism, studio production, and rapid voice/interview editing on **macOS** and **Windows**.
+**TinyDAW** is a fast, standalone, cross-platform multi-track broadcast audio workstation designed for radio journalism, studio production, and rapid voice/interview editing on **macOS** and **Windows**.
 
 ### Main Workspace Layout
 
@@ -34,16 +34,16 @@
 
 ### Selecting Audio Interfaces
 Open **`Audio / Session → Audio Devices & Drivers...`**:
-- **Output Device & Input Device:** Choose your studio interface (e.g., Digigram, RME, Focusrite, built-in Mac/PC audio). On macOS, OBAE reads real CoreAudio hardware channel labels (e.g., `ADAT 1-2`, `MON L/R`).
-- **On-Demand Hardware Input (Zero Console Feedback):** OBAE only opens the hardware Capture stream while **at least one hardware-routed track is armed (`R`)**. The moment all hardware tracks are disarmed, the Capture stream closes immediately — preventing hardware pass-through feedback on broadcast consoles (such as Lawo + Digigram setups) during playback and editing.
-- **Software Input Monitoring:** Off by default for zero-latency console/hardware monitoring; enable only if monitoring through headphones directly from OBAE.
+- **Output Device & Input Device:** Choose your studio interface (e.g., Digigram, RME, Focusrite, built-in Mac/PC audio). On macOS, TinyDAW reads real CoreAudio hardware channel labels (e.g., `ADAT 1-2`, `MON L/R`).
+- **On-Demand Hardware Input (Zero Console Feedback):** TinyDAW only opens the hardware Capture stream while **at least one hardware-routed track is armed (`R`)**. The moment all hardware tracks are disarmed, the Capture stream closes immediately — preventing hardware pass-through feedback on broadcast consoles (such as Lawo + Digigram setups) during playback and editing.
+- **Software Input Monitoring:** Off by default for zero-latency console/hardware monitoring; enable only if monitoring through headphones directly from TinyDAW.
 - **Session Sample Rate:** Choose `44100 Hz`, `48000 Hz` (broadcast default), or `96000 Hz`. Imported files are automatically resampled to match the session rate.
 
-### `Loopback record (stereo)` (Excludes OBAE's Own Playback)
+### `Loopback record (stereo)` (Excludes TinyDAW's Own Playback)
 Every track includes a built-in **`Loopback record (stereo)`** option at the top of its Input dropdown:
-- Captures **all system/PC output audio** (media players, browsers, VoIP/Zoom, etc.) digitally without external virtual cables and **without capturing OBAE's own playback**:
+- Captures **all system/PC output audio** (media players, browsers, VoIP/Zoom, etc.) digitally without external virtual cables and **without capturing TinyDAW's own playback**:
   - **Windows (10 Build 20348+ / Windows 11):** Uses native WASAPI Process Loopback (`EXCLUDE_TARGET_PROCESS_TREE`) with automatic fallback to standard WASAPI Loopback on older Windows 10 builds.
-  - **macOS (14.2+ Sonoma / Sequoia):** Uses native CoreAudio Process Taps excluding OBAE's own process ID (macOS will ask once for *System Audio Recording* permission).
+  - **macOS (14.2+ Sonoma / Sequoia):** Uses native CoreAudio Process Taps excluding TinyDAW's own process ID (macOS will ask once for *System Audio Recording* permission).
 - Selecting `Loopback record (stereo)` automatically switches the track to **Stereo (`ST`)**.
 - While only a `Loopback record (stereo)` track is armed, the hardware audio interface Capture stream stays completely closed — eliminating any chance of mixer feedback.
 
@@ -51,7 +51,7 @@ Every track includes a built-in **`Loopback record (stereo)`** option at the top
 
 ## 3. Transport, Cursors & Broadcast Auditioning
 
-OBAE uses the classic **three-cursor broadcast workflow**:
+TinyDAW uses the classic **three-cursor broadcast workflow**:
 - **Playhead (White):** Current playback/recording position.
 - **Start Cursor (`S`, Yellow)** and **End Cursor (`E`, Red):** Define the active selection range for editing, auditioning, looping, and Clip List rendering.
 
@@ -91,7 +91,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
    - **`INSERT`:** Pushes existing audio to the right to make room for the new recording.
 4. **Start Recording (Two-Step Broadcast Safety):**
    - Press **`R`** (or click `● ARM REC (R)`) to arm transport recording at the Playhead, then press **`Space`** to roll!
-   - **Record from Next Marker (Pre-Roll Punch-In):** Drop a marker with `M` where you want recording to punch in, place the Playhead earlier, press **`T`** (`● ARM MARKER (T)`), then press **`Space`**. OBAE plays back pre-roll audio and automatically punches into record at the marker!
+   - **Record from Next Marker (Pre-Roll Punch-In):** Drop a marker with `M` where you want recording to punch in, place the Playhead earlier, press **`T`** (`● ARM MARKER (T)`), then press **`Space`**. TinyDAW plays back pre-roll audio and automatically punches into record at the marker!
 5. **Inspect Past Audio / Edit Automation While Recording:** You can freely scroll back in time or drag the Minimap while recording — **Follow Playhead** automatically pauses (and clicking tracks/automation never disturbs the live recording playhead). Press **`` ` ``** or click **`▶| FOLLOW (\`)`** to jump back to the live red recording waveform.
 6. Press **`Space`** (or click **`■ Stop`**) to stop and commit all recorded tracks in a single Undo step. *(Broadcast Safety Lock: while recording is active, all other playback/audition controls — `1`–`6`, `B`/`N`, `P`, `S`, `Esc`, `◀◀`/`▶▶`, and Clip List preview — are ignored so an accidental keypress can never abort a live take.)*
 
@@ -115,7 +115,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 - **Duplicate & Drag (`Option+Drag` macOS / `Alt+Drag` Windows):** Hold **`Option`** (macOS) or **`Alt`** (Windows) and drag any clip (or Clip Group) to duplicate it immediately and drop the copy anywhere on any track in a single Undo step.
 - **Clip Groups (`Option+Click` macOS / `Alt+Click` Windows):**
   - Hold **`Option`** (macOS) or **`Alt`** (Windows) and click multiple clips across one or more tracks to multi-select them.
-  - Right-click any selected clip → **`Group N Selected Clips`** (or click **`Grp(N)`** in the top-left corner) to bind them into a synchronized Clip Group with a colored **`[G#]`** badge (saved in `.obae` projects).
+  - Right-click any selected clip → **`Group N Selected Clips`** (or click **`Grp(N)`** in the top-left corner) to bind them into a synchronized Clip Group with a colored **`[G#]`** badge (saved in `.tdaw / .obae` projects).
   - Moving, deleting (`Delete`/`Backspace` or right-click), or `Option/Alt+Drag` duplicating any member automatically applies to the entire Clip Group in 1 Undo step.
   - Right-click any grouped clip to **`Remove from Clip Group`** (removes only that clip), **`Ungroup All`**, or **`Delete Clip Group`**.
 - **Auto-Match Overlap X-Fade:** Overlapping two clips on the same track automatically crossfades across the exact overlap duration (toggle **`Audio / Session → X-Fade: Auto-Match Overlap Length`** or set a fixed `0–2000 ms` duration).
@@ -184,28 +184,28 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 
 ### Single & Bulk Export (`F12`)
 - **Single Clip Export:** Select a clip and press `F12` (or click `Export (F12)`). Choose **WAV** (`16-bit`, `24-bit`, `32-bit float` at `44.1 / 48 / 96 kHz`), **MP3** (`128 / 192 / 256 / 320 kbps` CBR), plus **AIFF / M4A / CAF** on macOS, and channel mode (`Keep Original`, `Stereo`, `Mono`).
-- **Bulk Export:** Select multiple clips in the Clip List (via `✓` checkboxes, `Cmd/Ctrl+Click`, or `All`) and click `Export (N)`. Choose one destination folder and OBAE exports every clip in the background using its exact Clip List name.
+- **Bulk Export:** Select multiple clips in the Clip List (via `✓` checkboxes, `Cmd/Ctrl+Click`, or `All`) and click `Export (N)`. Choose one destination folder and TinyDAW exports every clip in the background using its exact Clip List name.
 
 ### Automatic Clip List Backup (`File → Clip List Backup`)
 - Toggle **`File → Clip List Backup`** to turn on automatic safety backups (persisted across sessions).
-- Immediately creates a **`BACKUP/<d-m-y>/`** folder (for example, `BACKUP/6-12-2026/`) right next to `OBAE.app` (macOS) or `OBAE.exe` (Windows).
+- Immediately creates a **`BACKUP/<d-m-y>/`** folder (for example, `BACKUP/6-12-2026/`) right next to `TinyDAW.app` (macOS) or `TinyDAW.exe` (Windows).
 - Every clip exported/rendered to the Clip List (`F9`, `Shift+F9`, `Make Mono → Clip List`) is automatically encoded in the background as a fast, compact **96 kbps MP3** with a unique random filename (e.g., `clip_a4f91c2b.mp3`) — zero UI slowdown.
 
 ---
 
-## 9. Projects (`.obae`) & Media Organization
+## 9. Projects (`.tdaw`) & Media Organization
 
-- **Save / Save As (`Cmd+S` / `Ctrl+S`):** When you save a project as e.g. `MorningShow.obae`, OBAE creates a dedicated parent folder **`MorningShow/`** containing:
-  - **`MorningShow/MorningShow.obae`** — the project file (tracks, clips, automation, markers, EQ/Comp/Limiter, Clip List, and input routing).
+- **Save / Save As (`Cmd+S` / `Ctrl+S`):** When you save a project as e.g. `MorningShow.tdaw`, TinyDAW creates a dedicated parent folder **`MorningShow/`** containing:
+  - **`MorningShow/MorningShow.tdaw`** — the project file (tracks, clips, Clip FX, automation, markers, EQ/Comp/Limiter/Reverb/Delay, Clip List, and input routing).
   - **`MorningShow/media/`** — lossless 24-bit WAV audio assets referenced by the project.
-- Subsequent saves overwrite `MorningShow/MorningShow.obae` directly without creating duplicate nested folders.
-- **Open Project (`Cmd+O` / `Ctrl+O`):** Pick any `.obae` file directly (also backwards-compatible with legacy `project.json` project folders).
+- Subsequent saves overwrite `MorningShow/MorningShow.tdaw` directly without creating duplicate nested folders.
+- **Open Project (`Cmd+O` / `Ctrl+O`):** Pick any `.tdaw` project file directly (also backwards-compatible with `.obae` and legacy `project.json` project folders).
 
 ---
 
 ## 10. Keyboard Shortcuts Summary
 
-> **Note:** In OBAE's in-app **`Help → OBAE Keyboard Shortcuts (F1)`** dialog, macOS builds display macOS shortcuts exclusively and Windows builds display Windows shortcuts exclusively.
+> **Note:** In TinyDAW's in-app **`Help → TinyDAW Keyboard Shortcuts (F1)`** dialog, macOS builds display macOS shortcuts exclusively and Windows builds display Windows shortcuts exclusively.
 
 | Action | macOS | Windows |
 |---|---|---|
@@ -248,3 +248,16 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Undo / Redo | `⌘Z` / `⇧⌘Z` | `Ctrl+Z` / `Shift+Ctrl+Z` |
 | New / Open / Save Project | `⌘N` / `⌘O` / `⌘S` | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` |
 | Open Keyboard Shortcuts | `F1` | `F1` |
+
+
+---
+
+## What's New in TinyDAW (Working Edition)
+
+- **Clip-Based Processing (`FX` Button in Every Clip Header):** Click **`FX`** on any clip header (or right-click → **Clip FX...**) to apply independent **Pan**, **4-Band EQ**, **CMP (1:2.4)**, **DLY (Stereo Delay)**, and **RVB (Stereo Reverb)** to that individual clip (all effects start off; **right-click the `FX` badge** to toggle Clip FX ON/OFF without losing your settings). Active clips highlight their `FX` badge in amber-gold; Clip FX renders identically in real-time playback and offline exports and persists in `.tdaw` projects.
+- **Clip Reverse & Instant Left/Right Mono Override:** Right-click any clip → **Clip Actions** for **`Export Reversed to Clip List`** (`<name>_REV`), **`LEFT MONO Override (L → L+R)`**, or **`RIGHT MONO Override (R → L+R)`** (in-place dual-mono conversion, single Undo step).
+- **`Shift + Drag` Vertical Lock Across Tracks:** Hold **`Shift`** while dragging a clip (or Clip Group) to another track to lock its exact horizontal timeline timestamp (`delta_s = 0`).
+- **Direct Track Audio Drop & `STEREO OUT` New-Track Drop:** Drop OS audio files onto any track (or right-click any timestamp → **`Import Audio File Here...`**) to insert at that exact timestamp AND add to the Clip List. Drop an OS audio file or Clip List item onto the bottom **`STEREO OUT`** strip to create a new track at that exact drop position.
+- **Instant `Control/Ctrl + Click` Automation Dot Reset:** Pressing `Control+Click` (macOS) or `Ctrl+Click` (Windows) on any volume automation dot snaps it visually and audibly to `0.0 dB` immediately on mouse-down.
+- **Keyboard Shortcuts in Exit Confirmation Dialog:** When quitting with unsaved changes, underlined mnemonics let you press **`S`** (**S**ave), **`D`** (**D**on't Save), or **`C`** / **`Esc`** (**C**ancel) directly.
+- **Save / Load Software Settings (`File` Menu):** Save and restore all TinyDAW software preferences (audio devices, sample rate, audition length, X-Fade, view toggles, UI scale, export options) as a portable JSON file — without saving projects or audio files.

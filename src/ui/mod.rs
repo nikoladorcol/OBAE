@@ -12,9 +12,9 @@ use crate::model::{
     format_timecode_full, parse_timecode, AudioBuffer, RecordMode, MAX_TRACKS,
 };
 use crate::ui::channel_strip::{
-    draw_comp_window, draw_delay_window, draw_eq_window, draw_master_comp_window,
-    draw_master_eq_window, draw_master_limiter_window, draw_reverb_window, draw_slm_window,
-    draw_track_limiter_window,
+    draw_clip_fx_window, draw_comp_window, draw_delay_window, draw_eq_window,
+    draw_master_comp_window, draw_master_eq_window, draw_master_limiter_window, draw_reverb_window,
+    draw_slm_window, draw_track_limiter_window,
 };
 use crate::ui::clip_list::{draw_clip_list_panel, ClipListAction, ClipListUiState};
 use crate::ui::clocks::{
@@ -109,6 +109,8 @@ pub struct ObaeApp {
     open_lim_track: Option<usize>,
     open_rvb_track: Option<usize>,
     open_dly_track: Option<usize>,
+    /// Separate floating window for Clip-Based Processing (`FX` button in clip header): `(track_idx, clip_id)`.
+    open_clip_fx: Option<(usize, u64)>,
     /// Separate compact windows for Stereo Out (Master Bus) EQ, Comp, and Broadcast Limiter.
     open_master_eq: bool,
     open_master_comp: bool,
@@ -203,6 +205,7 @@ impl ObaeApp {
             open_lim_track: None,
             open_rvb_track: None,
             open_dly_track: None,
+            open_clip_fx: None,
             open_master_eq: false,
             open_master_comp: false,
             open_master_limiter: false,
@@ -750,6 +753,22 @@ impl ObaeApp {
         }
     }
 
+    fn open_audio_dialog_at(&mut self, track_idx: usize, pos: u64) {
+        if let Some(paths) = rfd::FileDialog::new()
+            .set_title(format!("Import Audio to Track {}...", track_idx + 1))
+            .add_filter(
+                "Audio Files",
+                &[
+                    "wav", "mp3", "mp2", "aif", "aiff", "caf", "m4a", "aac", "flac", "ogg",
+                ],
+            )
+            .pick_files()
+        {
+            self.project.focused_track = track_idx;
+            self.import_files_onto_track(paths, track_idx, pos);
+        }
+    }
+
     /// Open the configurable Export Settings dialog (default: WAV 48 kHz / 24-bit).
     fn open_export_dialog(&mut self, buf: Arc<AudioBuffer>, default_name: String) {
         self.pending_export = Some(ExportTarget::Single(buf, default_name));
@@ -1238,16 +1257,19 @@ impl ObaeApp {
         }
         .or_else(|| {
             rfd::FileDialog::new()
-                .set_title("Save OBAE Project (.obae)")
-                .add_filter("OBAE Project", &["obae"])
-                .set_file_name(format!("{}.obae", self.project.name))
+                .set_title("Save TinyDAW Project (.tdaw)")
+                .add_filter("TinyDAW Project", &["tdaw", "obae"])
+                .set_file_name(format!("{}.tdaw", self.project.name))
                 .save_file()
         });
 
         if let Some(mut path) = target_path {
             let ext = path.extension().and_then(|e| e.to_str());
-            if !ext.map(|e| e.eq_ignore_ascii_case("obae")).unwrap_or(false) {
-                path.set_extension("obae");
+            let valid_ext = ext
+                .map(|e| e.eq_ignore_ascii_case("tdaw") || e.eq_ignore_ascii_case("obae"))
+                .unwrap_or(false);
+            if !valid_ext {
+                path.set_extension("tdaw");
             }
             match self.project.save_project(&path) {
                 Ok(saved_file) => {
@@ -1262,14 +1284,15 @@ impl ObaeApp {
 
     fn open_project_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Open OBAE Project (.obae)")
-            .add_filter("OBAE Project", &["obae", "json"])
+            .set_title("Open TinyDAW Project (.tdaw / .obae)")
+            .add_filter("TinyDAW Project", &["tdaw", "obae", "json"])
             .pick_file()
         {
             self.stop_all();
             match Project::load_project(&path) {
                 Ok(proj) => {
                     self.project = proj;
+                    self.open_clip_fx = None;
                     self.sync_graph();
                     self.timeline.zoom_full_out(
                         self.project.total_length(),
@@ -1278,6 +1301,114 @@ impl ObaeApp {
                     self.set_status(format!("Opened project: {}", path.display()));
                 }
                 Err(e) => self.set_status(format!("Open project error: {}", e)),
+            }
+        }
+    }
+
+    fn collect_software_settings(&self) -> TinyDawSettings {
+        TinyDawSettings {
+            selected_output_dev: self.selected_output_dev.clone(),
+            selected_input_dev: self.selected_input_dev.clone(),
+            input_monitor: self.input_monitor,
+            sample_rate: self.project.sample_rate,
+            audition_secs: self.project.audition_secs,
+            micro_crossfade_ms: self.project.micro_crossfade_ms,
+            auto_overlap_xfade: self.project.auto_overlap_xfade,
+            record_mode: self.project.record_mode,
+            snap_enabled: self.project.snap_enabled,
+            loop_enabled: self.project.loop_enabled,
+            normalize_target_db: self.project.normalize_target_db,
+            ui_scale: self.ui_scale,
+            show_clip_list: self.show_clip_list,
+            show_automation: self.timeline.show_automation,
+            follow_playhead: self.timeline.follow_playhead,
+            show_stereo_out: self.timeline.show_stereo_out,
+            stereo_out_minimized: self.timeline.stereo_out_minimized,
+            cliplist_backup_enabled: self.cliplist_backup_enabled,
+            export_options: self.export_options,
+        }
+    }
+
+    fn apply_software_settings(&mut self, cfg: TinyDawSettings, ctx: &egui::Context) {
+        let mut audio_changed = false;
+        if !cfg.selected_output_dev.is_empty() && cfg.selected_output_dev != self.selected_output_dev {
+            self.selected_output_dev = cfg.selected_output_dev;
+            audio_changed = true;
+        }
+        if !cfg.selected_input_dev.is_empty() && cfg.selected_input_dev != self.selected_input_dev {
+            self.selected_input_dev = cfg.selected_input_dev;
+            audio_changed = true;
+        }
+        self.input_monitor = cfg.input_monitor;
+        self.engine
+            .shared
+            .input_monitor_enabled
+            .store(self.input_monitor, Ordering::Relaxed);
+        if matches!(cfg.sample_rate, 44100 | 48000 | 96000) {
+            self.project.sample_rate = cfg.sample_rate;
+        }
+        self.project.audition_secs = cfg.audition_secs.clamp(0.5, 10.0);
+        self.project.micro_crossfade_ms = cfg.micro_crossfade_ms.clamp(0.0, 2000.0);
+        self.project.auto_overlap_xfade = cfg.auto_overlap_xfade;
+        self.project.record_mode = cfg.record_mode;
+        self.project.snap_enabled = cfg.snap_enabled;
+        self.project.loop_enabled = cfg.loop_enabled;
+        self.project.normalize_target_db = cfg.normalize_target_db.clamp(-24.0, 0.0);
+
+        self.ui_scale = cfg.ui_scale.clamp(0.9, 1.6);
+        ctx.set_zoom_factor(self.ui_scale);
+        self.show_clip_list = cfg.show_clip_list;
+        self.timeline.show_automation = cfg.show_automation;
+        self.timeline.follow_playhead = cfg.follow_playhead;
+        self.timeline.show_stereo_out = cfg.show_stereo_out;
+        self.timeline.stereo_out_minimized = cfg.stereo_out_minimized;
+        self.cliplist_backup_enabled = cfg.cliplist_backup_enabled;
+        self.export_options = cfg.export_options;
+
+        if audio_changed {
+            self.recreate_audio_engine();
+        } else {
+            self.project.recompute_all_overlap_crossfades();
+            self.sync_graph();
+        }
+    }
+
+    fn save_software_settings_dialog(&mut self) {
+        if let Some(mut path) = rfd::FileDialog::new()
+            .set_title("Save TinyDAW Software Settings (.json)")
+            .add_filter("TinyDAW Settings", &["json"])
+            .set_file_name("TinyDAW_Settings.json")
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension("json");
+            }
+            let cfg = self.collect_software_settings();
+            match serde_json::to_string_pretty(&cfg) {
+                Ok(json) => match std::fs::write(&path, json) {
+                    Ok(_) => self.set_status(format!("Saved software settings: {}", path.display())),
+                    Err(e) => self.set_status(format!("Save settings error: {}", e)),
+                },
+                Err(e) => self.set_status(format!("Serialize settings error: {}", e)),
+            }
+        }
+    }
+
+    fn load_software_settings_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Load TinyDAW Software Settings (.json)")
+            .add_filter("TinyDAW Settings", &["json"])
+            .pick_file()
+        {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match serde_json::from_str::<TinyDawSettings>(&text) {
+                    Ok(cfg) => {
+                        self.apply_software_settings(cfg, ctx);
+                        self.set_status(format!("Loaded software settings: {}", path.display()));
+                    }
+                    Err(e) => self.set_status(format!("Invalid settings file: {}", e)),
+                },
+                Err(e) => self.set_status(format!("Read settings error: {}", e)),
             }
         }
     }
@@ -1646,7 +1777,7 @@ impl ObaeApp {
                             t + 1,
                             if armed {
                                 if self.project.tracks[t].input_loopback {
-                                    "ARMED (Loopback record (stereo) — excludes OBAE)"
+                                    "ARMED (Loopback record (stereo) — excludes TinyDAW)"
                                 } else {
                                     "ARMED for recording"
                                 }
@@ -1887,6 +2018,7 @@ impl ObaeApp {
                 self.open_lim_track = None;
                 self.open_rvb_track = None;
                 self.open_dly_track = None;
+                self.open_clip_fx = None;
                 self.timeline.selected_clip = None;
                 self.timeline.selected_clips.clear();
                 self.timeline.selected_auto_points = None;
@@ -2116,7 +2248,7 @@ impl eframe::App for ObaeApp {
                     if ui
                         .checkbox(&mut self.cliplist_backup_enabled, "Clip List Backup")
                         .on_hover_text(
-                            "Auto-backup every clip exported to Clip List as fast 96 kbps MP3 in BACKUP/<d-m-y>/ next to OBAE",
+                            "Auto-backup every clip exported to Clip List as fast 96 kbps MP3 in BACKUP/<d-m-y>/ next to TinyDAW",
                         )
                         .changed()
                     {
@@ -2136,6 +2268,23 @@ impl eframe::App for ObaeApp {
                         } else {
                             self.set_status("Clip List Backup OFF");
                         }
+                    }
+                    ui.separator();
+                    if ui
+                        .button("Save Software Settings...")
+                        .on_hover_text("Save all TinyDAW software preferences (audio devices, X-Fade, UI scale, view & export options — no projects or audio files)")
+                        .clicked()
+                    {
+                        self.save_software_settings_dialog();
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button("Load Software Settings...")
+                        .on_hover_text("Load saved TinyDAW software preferences from a .json file")
+                        .clicked()
+                    {
+                        self.load_software_settings_dialog(ctx);
+                        ui.close_menu();
                     }
                 });
 
@@ -2305,6 +2454,7 @@ impl eframe::App for ObaeApp {
                             self.open_lim_track = None;
                             self.open_rvb_track = None;
                             self.open_dly_track = None;
+                            self.open_clip_fx = None;
                             self.timeline.reset_track_heights();
                             self.sync_graph();
                             self.set_status(format!(
@@ -2493,11 +2643,11 @@ impl eframe::App for ObaeApp {
                 });
 
                 ui.menu_button("Help", |ui| {
-                    if ui.button("OBAE User Guide...").clicked() {
+                    if ui.button("TinyDAW User Guide...").clicked() {
                         self.show_user_guide = true;
                         ui.close_menu();
                     }
-                    if ui.button("OBAE Keyboard Shortcuts (F1)").clicked() {
+                    if ui.button("TinyDAW Keyboard Shortcuts (F1)").clicked() {
                         self.show_shortcuts_dialog = true;
                         ui.close_menu();
                     }
@@ -2511,7 +2661,7 @@ impl eframe::App for ObaeApp {
                         .inner_margin(egui::Margin::symmetric(6.0, 1.0))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("OBAE 1.0 BETA")
+                                RichText::new("TinyDAW 1.0 BETA")
                                     .font(FontId::monospace(9.5))
                                     .color(Color32::from_rgb(155, 215, 255))
                                     .strong(),
@@ -2912,6 +3062,11 @@ impl eframe::App for ObaeApp {
                                 if removed > 0 {
                                     self.open_eq_track = None;
                                     self.open_comp_track = None;
+                                    self.open_slm_track = None;
+                                    self.open_lim_track = None;
+                                    self.open_rvb_track = None;
+                                    self.open_dly_track = None;
+                                    self.open_clip_fx = None;
                                     self.timeline.reset_track_heights();
                                     self.sync_graph();
                                     self.set_status(format!(
@@ -3332,7 +3487,8 @@ impl eframe::App for ObaeApp {
                 });
             });
 
-        // Handle OS files dropped onto the Clip List (or anywhere outside timeline tracks)
+        // Collect dropped OS files once; if the timeline doesn't claim them (track or STEREO OUT drop),
+        // we fall back to importing them into the Clip List below!
         let os_dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -3340,16 +3496,7 @@ impl eframe::App for ObaeApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !os_dropped.is_empty() {
-            let ptr = ctx.input(|i| i.pointer.hover_pos());
-            let dropped_on_tracks = ptr
-                .map(|p| self.timeline.last_tracks_rect.contains(p))
-                .unwrap_or(false);
-            if !dropped_on_tracks {
-                let _ = clip_list_rect;
-                self.import_files_to_clip_list(os_dropped);
-            }
-        }
+        let _ = clip_list_rect;
 
         // 9. Central Timeline Well — deep pitch-dark obsidian contrasting sharply with slate UI chrome
         let hw_in_channels = self.engine.shared.input_channels();
@@ -3392,6 +3539,17 @@ impl eframe::App for ObaeApp {
             })
             .inner;
 
+        let timeline_handled_os_drop = timeline_actions.iter().any(|a| {
+            matches!(
+                a,
+                TimelineAction::DropExternalFiles { .. }
+                    | TimelineAction::DropExternalFilesNewTrack { .. }
+            )
+        });
+        if !os_dropped.is_empty() && !timeline_handled_os_drop {
+            self.import_files_to_clip_list(os_dropped);
+        }
+
         for act in timeline_actions {
             match act {
                 TimelineAction::Seek(s) => {
@@ -3432,6 +3590,7 @@ impl eframe::App for ObaeApp {
                         self.open_lim_track = None;
                         self.open_rvb_track = None;
                         self.open_dly_track = None;
+                        self.open_clip_fx = None;
                         self.timeline.reset_track_heights();
                         self.sync_graph();
                         self.set_status(format!(
@@ -3450,6 +3609,7 @@ impl eframe::App for ObaeApp {
                         self.open_lim_track = None;
                         self.open_rvb_track = None;
                         self.open_dly_track = None;
+                        self.open_clip_fx = None;
                         self.timeline.reset_track_heights();
                         self.sync_graph();
                         self.set_status(format!(
@@ -3667,6 +3827,70 @@ impl eframe::App for ObaeApp {
                         });
                     }
                 }
+                TimelineAction::OpenClipFx { track_idx, clip_id } => {
+                    if self.open_clip_fx == Some((track_idx, clip_id)) {
+                        self.open_clip_fx = None;
+                    } else {
+                        self.open_clip_fx = Some((track_idx, clip_id));
+                    }
+                }
+                TimelineAction::ToggleClipFx { track_idx, clip_id } => {
+                    if let Some(tr) = self.project.tracks.get_mut(track_idx) {
+                        if let Some(clip) = tr.clips.iter_mut().find(|c| c.id == clip_id) {
+                            clip.fx.enabled = !clip.fx.enabled;
+                            let on = clip.fx.enabled;
+                            let has_cfg = clip.fx.has_any_configured();
+                            let cname = clip.name.clone();
+                            self.project.modified = true;
+                            self.sync_graph();
+                            self.set_status(if !has_cfg {
+                                format!(
+                                    "Clip '{}' FX {} (click FX to add Pan/EQ/CMP/DLY/RVB)",
+                                    cname,
+                                    if on { "Enabled" } else { "Bypassed" }
+                                )
+                            } else {
+                                format!(
+                                    "Clip '{}' FX: {}",
+                                    cname,
+                                    if on { "ON" } else { "Bypassed" }
+                                )
+                            });
+                        }
+                    }
+                }
+                TimelineAction::ExportClipReversedToClipList { track_idx, clip_id } => {
+                    if let Some((item_id, rev_name)) =
+                        self.project.export_clip_reversed_to_clip_list(track_idx, clip_id)
+                    {
+                        self.project.selected_clip_list_id = Some(item_id);
+                        self.clip_list_ui.select_only(item_id);
+                        if let Some(last) = self.project.clip_list.iter().find(|c| c.id == item_id) {
+                            self.backup_cliplist_buffer_if_enabled(last.buffer.clone());
+                        }
+                        self.set_status(format!("Exported '{}' (Reversed) to Clip List", rev_name));
+                    }
+                }
+                TimelineAction::OverrideClipMono {
+                    track_idx,
+                    clip_id,
+                    use_right,
+                } => {
+                    if self
+                        .project
+                        .override_clip_mono_in_place(track_idx, clip_id, use_right)
+                    {
+                        self.sync_graph();
+                        self.set_status(if use_right {
+                            "Applied RIGHT MONO Override (R → L+R)"
+                        } else {
+                            "Applied LEFT MONO Override (L → L+R)"
+                        });
+                    }
+                }
+                TimelineAction::ImportAudioAt { track_idx, sample } => {
+                    self.open_audio_dialog_at(track_idx, sample);
+                }
                 TimelineAction::GroupSelectedClips(clips) => {
                     if let Some(gid) = self.project.group_clips(&clips) {
                         let members = self.project.clips_in_group(gid);
@@ -3774,6 +3998,35 @@ impl eframe::App for ObaeApp {
                         ));
                     }
                 }
+                TimelineAction::DropClipListItemNewTrack {
+                    clip_list_id,
+                    sample,
+                } => {
+                    if let Some(it) = self
+                        .project
+                        .clip_list
+                        .iter()
+                        .find(|c| c.id == clip_list_id)
+                        .cloned()
+                    {
+                        if self.project.add_track() {
+                            let new_t = self.project.track_count() - 1;
+                            self.project.select_only_track(new_t);
+                            self.project
+                                .insert_buffer_on_track(new_t, sample, it.buffer, it.name.clone());
+                            self.timeline.reset_track_heights();
+                            self.sync_graph();
+                            self.set_status(format!(
+                                "Created Track {} & dropped '{}' at {}",
+                                new_t + 1,
+                                it.name,
+                                format_timecode_full(sample, self.project.sample_rate)
+                            ));
+                        } else {
+                            self.set_status(format!("Maximum {} tracks reached", MAX_TRACKS));
+                        }
+                    }
+                }
                 TimelineAction::DropExternalFiles {
                     paths,
                     track_idx,
@@ -3781,6 +4034,16 @@ impl eframe::App for ObaeApp {
                 } => {
                     self.project.focused_track = track_idx;
                     self.import_files_onto_track(paths, track_idx, sample);
+                }
+                TimelineAction::DropExternalFilesNewTrack { paths, sample } => {
+                    if self.project.add_track() {
+                        let new_t = self.project.track_count() - 1;
+                        self.project.select_only_track(new_t);
+                        self.timeline.reset_track_heights();
+                        self.import_files_onto_track(paths, new_t, sample);
+                    } else {
+                        self.set_status(format!("Maximum {} tracks reached", MAX_TRACKS));
+                    }
                 }
             }
         }
@@ -3791,7 +4054,7 @@ impl eframe::App for ObaeApp {
         // Ensure OS text clipboard is non-empty after Copy/Cut so egui-winit always dispatches Event::Paste on Cmd/Ctrl+V
         if self.sync_os_clipboard_marker {
             self.sync_os_clipboard_marker = false;
-            ctx.copy_text("OBAE Audio Clip".to_string());
+            ctx.copy_text("TinyDAW Audio Clip".to_string());
         }
     }
 }
@@ -4359,6 +4622,28 @@ impl ObaeApp {
             draw_shortcuts_window(ctx, &mut self.show_shortcuts_dialog);
         }
 
+        // Floating Clip-Based Processing (`FX`) window
+        if let Some((t_idx, cid)) = self.open_clip_fx {
+            if let Some(clip) = self
+                .project
+                .tracks
+                .get_mut(t_idx)
+                .and_then(|tr| tr.clips.iter_mut().find(|c| c.id == cid))
+            {
+                let mut open = true;
+                let changed = draw_clip_fx_window(ctx, clip, t_idx, &mut open);
+                if changed {
+                    self.project.modified = true;
+                    self.sync_graph();
+                }
+                if !open {
+                    self.open_clip_fx = None;
+                }
+            } else {
+                self.open_clip_fx = None;
+            }
+        }
+
         if self.show_user_guide {
             draw_user_guide_window(ctx, &mut self.show_user_guide, &mut self.user_guide_section);
         }
@@ -4383,6 +4668,47 @@ impl ObaeApp {
             let mut do_discard_and_quit = false;
             let mut do_cancel = false;
 
+            // Instant keyboard mnemonics: S = Save, D = Don't Save, C / Esc = Cancel!
+            let (k_s, k_d, k_c) = ctx.input(|i| {
+                let no_mod = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
+                (
+                    no_mod && i.key_pressed(egui::Key::S),
+                    no_mod && i.key_pressed(egui::Key::D),
+                    (no_mod && i.key_pressed(egui::Key::C)) || i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if k_s {
+                do_save_and_quit = true;
+            } else if k_d {
+                do_discard_and_quit = true;
+            } else if k_c {
+                do_cancel = true;
+            }
+
+            let make_mnemonic = |first: &str, rest: &str, col: Color32| {
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    first,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: FontId::proportional(13.0),
+                        color: col,
+                        underline: Stroke::new(1.3_f32, col),
+                        ..Default::default()
+                    },
+                );
+                job.append(
+                    rest,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: FontId::proportional(13.0),
+                        color: col,
+                        ..Default::default()
+                    },
+                );
+                job
+            };
+
             egui::Window::new("Unsaved Project Changes")
                 .order(egui::Order::Foreground)
                 .collapsible(false)
@@ -4402,7 +4728,7 @@ impl ObaeApp {
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Do you want to save your project before exiting OBAE?")
+                        RichText::new("Do you want to save your project before exiting TinyDAW?")
                             .size(12.0)
                             .color(Color32::from_rgb(190, 202, 218)),
                     );
@@ -4412,31 +4738,33 @@ impl ObaeApp {
                     ui.horizontal(|ui| {
                         if ui
                             .add(
-                                egui::Button::new(
-                                    RichText::new("Save & Quit")
-                                        .color(Color32::WHITE)
-                                        .strong(),
-                                )
-                                .fill(Color32::from_rgb(35, 118, 72)),
+                                egui::Button::new(make_mnemonic("S", "ave", Color32::WHITE))
+                                    .fill(Color32::from_rgb(35, 118, 72)),
                             )
+                            .on_hover_text("Save project and quit (Shortcut: S)")
                             .clicked()
                         {
                             do_save_and_quit = true;
                         }
                         if ui
                             .add(
-                                egui::Button::new(
-                                    RichText::new("Discard & Quit")
-                                        .color(Color32::WHITE)
-                                        .strong(),
-                                )
-                                .fill(Color32::from_rgb(168, 44, 44)),
+                                egui::Button::new(make_mnemonic("D", "on't Save", Color32::WHITE))
+                                    .fill(Color32::from_rgb(168, 44, 44)),
                             )
+                            .on_hover_text("Quit without saving (Shortcut: D)")
                             .clicked()
                         {
                             do_discard_and_quit = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui
+                            .add(egui::Button::new(make_mnemonic(
+                                "C",
+                                "ancel",
+                                Color32::from_rgb(230, 236, 246),
+                            )))
+                            .on_hover_text("Return to TinyDAW (Shortcut: C or Esc)")
+                            .clicked()
+                        {
                             do_cancel = true;
                         }
                     });
@@ -4460,6 +4788,69 @@ impl ObaeApp {
             }
         }
     }
+}
+
+/// Portable software-only preferences saved via File -> Save/Load Software Settings (.json).
+/// Never includes projects, tracks, or audio files.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct TinyDawSettings {
+    #[serde(default)]
+    selected_output_dev: String,
+    #[serde(default)]
+    selected_input_dev: String,
+    #[serde(default)]
+    input_monitor: bool,
+    #[serde(default = "default_settings_sr")]
+    sample_rate: u32,
+    #[serde(default = "default_settings_audition")]
+    audition_secs: f32,
+    #[serde(default = "default_settings_xfade")]
+    micro_crossfade_ms: f32,
+    #[serde(default = "default_settings_true")]
+    auto_overlap_xfade: bool,
+    #[serde(default)]
+    record_mode: RecordMode,
+    #[serde(default)]
+    snap_enabled: bool,
+    #[serde(default)]
+    loop_enabled: bool,
+    #[serde(default = "default_settings_norm")]
+    normalize_target_db: f32,
+    #[serde(default = "default_settings_scale")]
+    ui_scale: f32,
+    #[serde(default = "default_settings_true")]
+    show_clip_list: bool,
+    #[serde(default = "default_settings_true")]
+    show_automation: bool,
+    #[serde(default = "default_settings_true")]
+    follow_playhead: bool,
+    #[serde(default = "default_settings_true")]
+    show_stereo_out: bool,
+    #[serde(default)]
+    stereo_out_minimized: bool,
+    #[serde(default)]
+    cliplist_backup_enabled: bool,
+    #[serde(default)]
+    export_options: ExportOptions,
+}
+
+fn default_settings_sr() -> u32 {
+    48000
+}
+fn default_settings_audition() -> f32 {
+    2.0
+}
+fn default_settings_xfade() -> f32 {
+    8.0
+}
+fn default_settings_true() -> bool {
+    true
+}
+fn default_settings_norm() -> f32 {
+    -3.0
+}
+fn default_settings_scale() -> f32 {
+    1.0
 }
 
 fn install_modern_studio_fonts(ctx: &egui::Context) {

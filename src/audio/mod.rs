@@ -104,11 +104,75 @@ impl PlaybackGraph {
     }
 
     #[inline]
+    pub fn sample_track_with_clip_fx(
+        &self,
+        idx: usize,
+        pos: u64,
+        clip_slots: &mut [(u64, TrackChannelDsp); 2],
+    ) -> (f32, f32) {
+        let tr = &self.tracks[idx];
+        let mut tl = 0.0_f32;
+        let mut tr_s = 0.0_f32;
+        let mut hit = false;
+        let mut active_slot_idx = 0usize;
+        for c in &tr.clips {
+            if pos >= c.timeline_start && pos < c.timeline_end() {
+                if let Some((mut cl, mut cr)) = c.sample_lr_at_timeline(pos) {
+                    if c.fx.is_active() {
+                        if c.fx.pan.abs() > 0.005 {
+                            let (cpl, cpr) = pan_gains(c.fx.pan);
+                            cl *= cpl;
+                            cr *= cpr;
+                        }
+                        if c.fx.has_dsp() {
+                            let slot = if clip_slots[0].0 == c.id {
+                                0
+                            } else if clip_slots[1].0 == c.id {
+                                1
+                            } else {
+                                let s = active_slot_idx.min(1);
+                                clip_slots[s].0 = c.id;
+                                clip_slots[s].1.reset();
+                                s
+                            };
+                            active_slot_idx = (active_slot_idx + 1).min(1);
+                            let (dl, dr) = clip_slots[slot].1.process_sample_full(
+                                cl,
+                                cr,
+                                c.fx.eq,
+                                c.fx.comp,
+                                TrackSoftLimiterSettings::default(),
+                                c.fx.delay,
+                                c.fx.reverb,
+                            );
+                            cl = dl;
+                            cr = dr;
+                        }
+                    }
+                    tl += cl;
+                    tr_s += cr;
+                    hit = true;
+                }
+            } else if c.timeline_start > pos {
+                break;
+            }
+        }
+        if hit {
+            let g = tr.automation.gain_at(pos) * tr.volume_linear;
+            let (pl, pr) = pan_gains(tr.pan);
+            (tl * g * pl, tr_s * g * pr)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    #[inline]
     pub fn sample_mix_with_dsp(
         &self,
         pos_f: f64,
         muted_mask: u32,
         dsp: &mut [TrackChannelDsp],
+        clip_dsp: &mut [[(u64, TrackChannelDsp); 2]],
     ) -> (f32, f32) {
         if self.master_mute || pos_f < 0.0 {
             return (0.0, 0.0);
@@ -138,12 +202,18 @@ impl PlaybackGraph {
                 continue;
             }
 
-            let (mut tl, mut tr_s) = self.sample_track_raw(idx, i0);
-            if interp {
-                let (l1, r1) = self.sample_track_raw(idx, i0 + 1);
-                tl += (l1 - tl) * frac;
-                tr_s += (r1 - tr_s) * frac;
-            }
+            let has_clip_fx = tr.clips.iter().any(|c| c.fx.is_active());
+            let (mut tl, mut tr_s) = if has_clip_fx && idx < clip_dsp.len() {
+                self.sample_track_with_clip_fx(idx, i0, &mut clip_dsp[idx])
+            } else {
+                let (mut s_l, mut s_r) = self.sample_track_raw(idx, i0);
+                if interp {
+                    let (l1, r1) = self.sample_track_raw(idx, i0 + 1);
+                    s_l += (l1 - s_l) * frac;
+                    s_r += (r1 - s_r) * frac;
+                }
+                (s_l, s_r)
+            };
 
             if idx < dsp.len()
                 && (tr.eq.is_active()
@@ -517,6 +587,7 @@ struct RtPlaybackState {
     paused: bool,
     pos_f: f64,
     track_dsp: Vec<TrackChannelDsp>,
+    clip_dsp: Vec<[(u64, TrackChannelDsp); 2]>,
     master_dsp: MasterBusDsp,
 }
 
@@ -524,6 +595,12 @@ impl RtPlaybackState {
     fn reset_dsp(&mut self) {
         for d in &mut self.track_dsp {
             d.reset();
+        }
+        for pair in &mut self.clip_dsp {
+            for (cid, d) in pair.iter_mut() {
+                *cid = 0;
+                d.reset();
+            }
         }
         self.master_dsp.reset();
     }
@@ -845,6 +922,9 @@ fn build_output_stream(
         paused: false,
         pos_f: 0.0,
         track_dsp: (0..MAX_TRACKS).map(|_| TrackChannelDsp::new(out_sr)).collect(),
+        clip_dsp: (0..MAX_TRACKS)
+            .map(|_| [(0, TrackChannelDsp::new(out_sr)), (0, TrackChannelDsp::new(out_sr))])
+            .collect(),
         master_dsp: MasterBusDsp::new(out_sr),
     };
 
@@ -1054,7 +1134,7 @@ fn build_output_stream(
         let (mut l, mut r) = match &mut rt.mode {
             RtMode::Stopped => (0.0, 0.0),
             RtMode::Normal { loop_range } => {
-                let sample = g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp);
+                let sample = g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp, &mut rt.clip_dsp);
                 rt.pos_f += step;
                 let live_lp = shared.live_loop_enabled.load(Ordering::Relaxed);
                 let live_s = shared.live_sel_start.load(Ordering::Relaxed);
@@ -1110,7 +1190,7 @@ fn build_output_stream(
                     if lp && rt.pos_f < s as f64 {
                         rt.pos_f = s as f64;
                     }
-                    let sample = g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp);
+                    let sample = g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp, &mut rt.clip_dsp);
                     rt.pos_f += step;
                     if rt.pos_f >= e as f64 {
                         if lp {
@@ -1148,15 +1228,15 @@ fn build_output_stream(
                     let rem = ss as f64 - rt.pos_f;
                     if rem <= xf && rem > 0.0 {
                         let t = (1.0 - (rem / xf)).clamp(0.0, 1.0) as f32;
-                        let (l1, r1) = g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp);
+                        let (l1, r1) = g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp, &mut rt.clip_dsp);
                         let post_pos = se as f64 + (xf - rem);
                         let (l2, r2) = g.sample_mix_interp_raw(post_pos, 0);
                         (l1 * (1.0 - t) + l2 * t, r1 * (1.0 - t) + r2 * t)
                     } else {
-                        g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp)
+                        g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp, &mut rt.clip_dsp)
                     }
                 } else {
-                    g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp)
+                    g.sample_mix_with_dsp(rt.pos_f, 0, &mut rt.track_dsp, &mut rt.clip_dsp)
                 };
 
                 rt.pos_f += step;
@@ -1265,7 +1345,7 @@ fn build_output_stream(
                     }
                 }
                 let muted_mask = if *punched_in { *armed_mask } else { 0 };
-                let sample = g.sample_mix_with_dsp(rt.pos_f, muted_mask, &mut rt.track_dsp);
+                let sample = g.sample_mix_with_dsp(rt.pos_f, muted_mask, &mut rt.track_dsp, &mut rt.clip_dsp);
                 rt.pos_f += step;
                 shared
                     .playhead_samples

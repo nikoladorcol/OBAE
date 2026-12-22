@@ -587,6 +587,69 @@ pub fn eval_fade_curve(u: f32, curve: f32) -> f32 {
     u.powf(exp)
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Non-destructive Clip-Based Processing settings stored directly on each `TrackClip`:
+/// Per-clip Pan, 4-Band EQ, One-Knob 1:2.4 Compressor, Stereo Delay (DLY), and Stereo Reverb (RVB).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipFxSettings {
+    /// Master bypass switch for this clip's FX chain (right-click the `FX` badge to toggle ON/OFF).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub eq: TrackEqSettings,
+    #[serde(default)]
+    pub comp: TrackCompSettings,
+    #[serde(default)]
+    pub delay: TrackDelaySettings,
+    #[serde(default)]
+    pub reverb: TrackReverbSettings,
+}
+
+impl Default for ClipFxSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pan: 0.0,
+            eq: TrackEqSettings::default(),
+            comp: TrackCompSettings::default(),
+            delay: TrackDelaySettings::default(),
+            reverb: TrackReverbSettings::default(),
+        }
+    }
+}
+
+impl ClipFxSettings {
+    /// True if at least one individual FX parameter/module is configured on this clip
+    /// (regardless of whether the master Clip FX bypass `enabled` is currently ON or OFF).
+    #[inline]
+    pub fn has_any_configured(&self) -> bool {
+        self.pan.abs() > 0.005
+            || self.eq.is_active()
+            || self.comp.is_active()
+            || self.delay.is_active()
+            || self.reverb.is_active()
+    }
+
+    #[inline]
+    pub fn has_dsp(&self) -> bool {
+        self.enabled
+            && (self.eq.is_active()
+                || self.comp.is_active()
+                || self.delay.is_active()
+                || self.reverb.is_active())
+    }
+
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.has_any_configured()
+    }
+}
+
 /// A non-destructive audio region placed on a track.
 #[derive(Clone, Debug)]
 pub struct TrackClip {
@@ -614,6 +677,8 @@ pub struct TrackClip {
     pub group_id: Option<u64>,
     /// Non-destructive per-clip mute (`Option+M` macOS / `Alt+M` Windows).
     pub muted: bool,
+    /// Non-destructive Clip-Based Processing (Pan, EQ, CMP, DLY, RVB).
+    pub fx: ClipFxSettings,
 }
 
 impl TrackClip {
@@ -761,8 +826,9 @@ pub struct ClipListItem {
     pub source_path: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordMode {
+    #[default]
     Overwrite,
     Insert,
 }

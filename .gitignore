@@ -5,9 +5,11 @@
 *.baeproj/
 *.obaeproj/
 *.obae
+*.tdaw
 QEP.app/
 BAE.app/
 OBAE.app/
+TinyDAW.app/
 beta MACOS/
 beta WIN/
 BACKUP/

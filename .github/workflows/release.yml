@@ -1,4 +1,4 @@
-name: Release OBAE (macOS, Windows, Linux)
+name: Release TinyDAW (macOS, Windows, Linux)
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.5-beta)"
+        description: "Release tag (e.g. v1.0.8-beta)"
         required: true
-        default: "v1.0.5-beta"
+        default: "v1.0.8-beta"
 
 permissions:
   contents: write
@@ -28,53 +28,53 @@ jobs:
       - name: Build macOS release binary
         run: cargo build --release
 
-      - name: Package & sign OBAE.app
+      - name: Package & sign TinyDAW.app
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          mkdir -p dist/OBAE.app/Contents/MacOS dist/OBAE.app/Contents/Resources
-          cp target/release/obae dist/OBAE.app/Contents/MacOS/obae
-          chmod +x dist/OBAE.app/Contents/MacOS/obae
-          cp assets/OBAE.icns dist/OBAE.app/Contents/Resources/OBAE.icns
+          mkdir -p dist/TinyDAW.app/Contents/MacOS dist/TinyDAW.app/Contents/Resources
+          cp target/release/tinydaw dist/TinyDAW.app/Contents/MacOS/tinydaw
+          chmod +x dist/TinyDAW.app/Contents/MacOS/tinydaw
+          cp assets/OBAE.icns dist/TinyDAW.app/Contents/Resources/TinyDAW.icns
           VER="${TAG#v}"
-          cat <<EOF > dist/OBAE.app/Contents/Info.plist
+          cat <<EOF > dist/TinyDAW.app/Contents/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
               <key>CFBundleName</key>
-              <string>OBAE</string>
+              <string>TinyDAW</string>
               <key>CFBundleDisplayName</key>
-              <string>OBAE — Open Broadcast Audio Editor</string>
+              <string>TinyDAW</string>
               <key>CFBundleIdentifier</key>
-              <string>rs.radiobeograd.obae</string>
+              <string>rs.radiobeograd.tinydaw</string>
               <key>CFBundleVersion</key>
               <string>${VER}</string>
               <key>CFBundleShortVersionString</key>
               <string>${VER}</string>
               <key>CFBundleExecutable</key>
-              <string>obae</string>
+              <string>tinydaw</string>
               <key>CFBundleIconFile</key>
-              <string>OBAE</string>
+              <string>TinyDAW</string>
               <key>CFBundlePackageType</key>
               <string>APPL</string>
               <key>NSHighResolutionCapable</key>
               <true/>
               <key>NSMicrophoneUsageDescription</key>
-              <string>OBAE (Open Broadcast Audio Editor) requires audio input access to record broadcast audio tracks via CoreAudio.</string>
+              <string>TinyDAW requires audio input access to record audio tracks via CoreAudio.</string>
               <key>NSAudioCaptureUsageDescription</key>
-              <string>OBAE (Open Broadcast Audio Editor) uses System Audio Recording for its built-in PC Loopback track input (excluding OBAE's own playback).</string>
+              <string>TinyDAW uses System Audio Recording for its built-in Loopback record (stereo) track input (excluding TinyDAW's own playback).</string>
           </dict>
           </plist>
           EOF
-          codesign --force --deep --sign - dist/OBAE.app
-          codesign --verify --verbose dist/OBAE.app
-          ditto -c -k --sequesterRsrc --keepParent dist/OBAE.app "OBAE-${TAG}-macOS-AppleSilicon.zip"
+          codesign --force --deep --sign - dist/TinyDAW.app
+          codesign --verify --verbose dist/TinyDAW.app
+          ditto -c -k --sequesterRsrc --keepParent dist/TinyDAW.app "TinyDAW-${TAG}-macOS-AppleSilicon.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: obae-macos
-          path: OBAE-*-macOS-AppleSilicon.zip
+          name: tinydaw-macos
+          path: TinyDAW-*-macOS-AppleSilicon.zip
 
   build-windows:
     runs-on: windows-latest
@@ -96,12 +96,12 @@ jobs:
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          Copy-Item target\release\obae.exe "OBAE-$env:TAG-Windows-x64.exe"
+          Copy-Item target\release\tinydaw.exe "TinyDAW-$env:TAG-Windows-x64.exe"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: obae-windows
-          path: OBAE-*-Windows-x64.exe
+          name: tinydaw-windows
+          path: TinyDAW-*-Windows-x64.exe
 
   build-linux:
     runs-on: ubuntu-latest
@@ -128,18 +128,18 @@ jobs:
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          PKG="OBAE-${TAG}-Linux-x86_64"
+          PKG="TinyDAW-${TAG}-Linux-x86_64"
           mkdir -p "${PKG}"
-          cp target/release/obae "${PKG}/obae"
-          chmod +x "${PKG}/obae"
-          cp README.md OBAE_User_Guide.md LICENSE "${PKG}/"
-          cp assets/obae_icon_512.png "${PKG}/obae.png"
+          cp target/release/tinydaw "${PKG}/tinydaw"
+          chmod +x "${PKG}/tinydaw"
+          cp README.md TinyDAW_User_Guide.md LICENSE "${PKG}/"
+          cp assets/obae_icon_512.png "${PKG}/tinydaw.png"
           tar -czf "${PKG}.tar.gz" "${PKG}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: obae-linux
-          path: OBAE-*-Linux-x86_64.tar.gz
+          name: tinydaw-linux
+          path: TinyDAW-*-Linux-x86_64.tar.gz
 
   publish-release:
     needs: [build-macos, build-windows, build-linux]
@@ -154,7 +154,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: "OBAE ${{ github.event.inputs.tag || github.ref_name }}"
+          name: "TinyDAW ${{ github.event.inputs.tag || github.ref_name }}"
           prerelease: true
           generate_release_notes: true
           files: |

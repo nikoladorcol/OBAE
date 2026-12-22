@@ -21,7 +21,7 @@ fn load_app_icon() -> egui::IconData {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("OBAE — Open Broadcast Audio Editor")
+            .with_title("TinyDAW")
             .with_icon(Arc::new(load_app_icon()))
             .with_inner_size([1440.0, 840.0])
             .with_min_inner_size([1040.0, 640.0])
@@ -30,7 +30,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "OBAE — Open Broadcast Audio Editor",
+        "TinyDAW",
         options,
         Box::new(|cc| Ok(Box::new(ui::ObaeApp::new(cc)))),
     )

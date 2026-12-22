@@ -63,6 +63,27 @@ pub enum TimelineAction {
         track_idx: usize,
         clip_id: u64,
     },
+    OpenClipFx {
+        track_idx: usize,
+        clip_id: u64,
+    },
+    ToggleClipFx {
+        track_idx: usize,
+        clip_id: u64,
+    },
+    ExportClipReversedToClipList {
+        track_idx: usize,
+        clip_id: u64,
+    },
+    OverrideClipMono {
+        track_idx: usize,
+        clip_id: u64,
+        use_right: bool,
+    },
+    ImportAudioAt {
+        track_idx: usize,
+        sample: u64,
+    },
     GroupSelectedClips(Vec<(usize, u64)>),
     RemoveFromClipGroup {
         track_idx: usize,
@@ -88,9 +109,17 @@ pub enum TimelineAction {
         track_idx: usize,
         sample: u64,
     },
+    DropClipListItemNewTrack {
+        clip_list_id: u64,
+        sample: u64,
+    },
     DropExternalFiles {
         paths: Vec<std::path::PathBuf>,
         track_idx: usize,
+        sample: u64,
+    },
+    DropExternalFilesNewTrack {
+        paths: Vec<std::path::PathBuf>,
         sample: u64,
     },
 }
@@ -125,6 +154,7 @@ enum DragMode {
         primary_clip_id: u64,
         sync_selection: bool,
         is_duplicate_drag: bool,
+        started_on_header: bool,
     },
     MoveWholeTrack {
         track_idx: usize,
@@ -194,6 +224,8 @@ pub struct TimelineState {
     /// Locked clip target captured at the exact moment the user right-clicks a track canvas,
     /// so moving the mouse over the popup menu never changes or drops the right-clicked clip!
     context_menu_clip: Option<(usize, u64)>,
+    /// Locked timeline sample captured on right-click in a track canvas (for Import Audio Here).
+    context_menu_track_sample: Option<u64>,
     /// Locked timeline sample captured on right-click in the markers lane.
     context_menu_marker_sample: Option<u64>,
     /// Inline track rename state (double-click track name or Right-Click -> Rename Track).
@@ -209,6 +241,10 @@ pub struct TimelineState {
     /// Per-track custom heights (None = auto-fit evenly in viewport).
     pub track_heights: Vec<Option<f32>>,
     pub vertical_scroll_y: f32,
+    /// Prevents a consumed instant Ctrl/Alt+dot click from triggering drag/click/context-menu until release.
+    auto_mod_click_consumed: bool,
+    /// Suppresses the track canvas context menu until mouse release (e.g. macOS Ctrl+Click on dot or right-click FX toggle).
+    suppress_context_menu: bool,
 }
 
 impl Default for TimelineState {
@@ -228,6 +264,7 @@ impl Default for TimelineState {
             selected_clips: Vec::new(),
             clip_drag_items: Vec::new(),
             context_menu_clip: None,
+            context_menu_track_sample: None,
             context_menu_marker_sample: None,
             renaming_track: None,
             rename_track_buf: String::new(),
@@ -238,6 +275,8 @@ impl Default for TimelineState {
             last_tracks_rect: Rect::NOTHING,
             track_heights: Vec::new(),
             vertical_scroll_y: 0.0,
+            auto_mod_click_consumed: false,
+            suppress_context_menu: false,
         }
     }
 }
@@ -1011,8 +1050,48 @@ pub fn draw_timeline(
                         });
                         state.dragging_clip_list_id = None;
                     }
-                } else if ui.input(|i| i.pointer.any_released()) {
-                    state.dragging_clip_list_id = None;
+                } else {
+                    let bottom_strip_rect = Rect::from_min_size(
+                        Pos2::new(origin.x, minimap_rect.top()),
+                        Vec2::new(total_w, minimap_rect.height().max(24.0)),
+                    );
+                    if state.show_stereo_out && bottom_strip_rect.contains(ptr) {
+                        let drop_sample = if ptr.x >= wave_left {
+                            state.x_to_sample(ptr.x, wave_left)
+                        } else {
+                            0
+                        };
+                        let bp = ui.painter();
+                        bp.rect_filled(
+                            bottom_strip_rect,
+                            Rounding::same(2.0),
+                            Color32::from_rgba_unmultiplied(52, 211, 153, 55),
+                        );
+                        bp.rect_stroke(
+                            bottom_strip_rect,
+                            Rounding::same(2.0),
+                            Stroke::new(1.5_f32, Color32::from_rgb(80, 235, 170)),
+                        );
+                        bp.text(
+                            bottom_strip_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            format!(
+                                "+ Drop onto STEREO OUT to create New Track at {}",
+                                crate::model::format_timecode_full(drop_sample, project.sample_rate)
+                            ),
+                            FontId::monospace(11.0),
+                            Color32::WHITE,
+                        );
+                        if ui.input(|i| i.pointer.any_released()) {
+                            actions.push(TimelineAction::DropClipListItemNewTrack {
+                                clip_list_id,
+                                sample: drop_sample,
+                            });
+                            state.dragging_clip_list_id = None;
+                        }
+                    } else if ui.input(|i| i.pointer.any_released()) {
+                        state.dragging_clip_list_id = None;
+                    }
                 }
             }
         }
@@ -1022,6 +1101,10 @@ pub fn draw_timeline(
     // 6. Fixed STEREO OUT Master Bus Strip (left of bottom preview) + Project Minimap
     //    (Toggleable exclusively via View -> Show STEREO OUT Strip)
     // -------------------------------------------------------------------------
+    let stereo_out_full_rect = Rect::from_min_size(
+        Pos2::new(origin.x, minimap_rect.top()),
+        Vec2::new(total_w, minimap_rect.height()),
+    );
     if state.show_stereo_out {
         let stereo_out_rect = Rect::from_min_size(
             Pos2::new(origin.x, minimap_rect.top()),
@@ -1039,7 +1122,9 @@ pub fn draw_timeline(
         );
     }
 
-    // Handle dropped OS files onto specific tracks
+    // Live visual drop target when hovering OS audio files over tracks OR over STEREO OUT (= New Track!)
+    // Uses real-time OS cursor coordinates because winit does NOT emit CursorMoved during Finder/Explorer drags!
+    let hovering_os_files = ui.input(|i| !i.raw.hovered_files.is_empty());
     let dropped_files: Vec<std::path::PathBuf> = ui.input(|i| {
         i.raw
             .dropped_files
@@ -1047,14 +1132,128 @@ pub fn draw_timeline(
             .filter_map(|f| f.path.clone())
             .collect()
     });
-    if !dropped_files.is_empty() {
-        if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
-            if all_tracks_wave_rect.contains(ptr) {
+    let os_drag_ptr = if hovering_os_files || !dropped_files.is_empty() {
+        live_os_drag_pointer_pos(ui.ctx())
+            .or_else(|| ui.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())))
+    } else {
+        None
+    };
+
+    if hovering_os_files {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+        if let Some(ptr) = os_drag_ptr {
+            let p_top = ui.painter();
+            if all_tracks_full_rect.contains(ptr) {
                 let t_idx = track_at_y(ptr.y);
-                let sample = state.x_to_sample(ptr.x, wave_left);
+                let (ty0, ty1) = track_y_bounds[t_idx];
+                let lane_rect = Rect::from_min_max(
+                    Pos2::new(wave_left, ty0),
+                    Pos2::new(wave_left + wave_w, ty1),
+                )
+                .intersect(all_tracks_wave_rect);
+                let sample = if ptr.x >= wave_left {
+                    state.x_to_sample(ptr.x, wave_left)
+                } else {
+                    0
+                };
+                let marker_x = state
+                    .sample_to_x(sample, wave_left)
+                    .clamp(lane_rect.left(), lane_rect.right());
+                p_top.rect_filled(
+                    lane_rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(64, 175, 255, 42),
+                );
+                p_top.rect_stroke(
+                    lane_rect,
+                    Rounding::ZERO,
+                    Stroke::new(1.5_f32, Color32::from_rgb(95, 200, 255)),
+                );
+                p_top.line_segment(
+                    [
+                        Pos2::new(marker_x, lane_rect.top()),
+                        Pos2::new(marker_x, lane_rect.bottom()),
+                    ],
+                    Stroke::new(2.2_f32, Color32::from_rgb(120, 225, 255)),
+                );
+                p_top.text(
+                    Pos2::new(
+                        (marker_x + 8.0).min(lane_rect.right() - 200.0).max(lane_rect.left() + 6.0),
+                        lane_rect.top() + 14.0,
+                    ),
+                    egui::Align2::LEFT_CENTER,
+                    format!(
+                        "Drop on Track {} at {}",
+                        t_idx + 1,
+                        crate::model::format_timecode_full(sample, project.sample_rate)
+                    ),
+                    FontId::monospace(10.5),
+                    Color32::from_rgb(235, 248, 255),
+                );
+            } else if state.show_stereo_out && stereo_out_full_rect.contains(ptr) {
+                let sample = if ptr.x >= wave_left {
+                    state.x_to_sample(ptr.x, wave_left)
+                } else {
+                    0
+                };
+                let marker_x = state
+                    .sample_to_x(sample, wave_left)
+                    .clamp(wave_left, wave_left + wave_w);
+                p_top.rect_filled(
+                    stereo_out_full_rect,
+                    Rounding::same(2.0),
+                    Color32::from_rgba_unmultiplied(52, 211, 153, 68),
+                );
+                p_top.rect_stroke(
+                    stereo_out_full_rect,
+                    Rounding::same(2.0),
+                    Stroke::new(1.8_f32, Color32::from_rgb(80, 240, 175)),
+                );
+                p_top.line_segment(
+                    [
+                        Pos2::new(marker_x, stereo_out_full_rect.top()),
+                        Pos2::new(marker_x, stereo_out_full_rect.bottom()),
+                    ],
+                    Stroke::new(2.2_f32, Color32::from_rgb(160, 255, 210)),
+                );
+                p_top.text(
+                    stereo_out_full_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!(
+                        "+ Drop on STEREO OUT → Create New Track at {}",
+                        crate::model::format_timecode_full(sample, project.sample_rate)
+                    ),
+                    FontId::monospace(11.0),
+                    Color32::WHITE,
+                );
+            }
+        }
+    }
+
+    // Handle dropped OS files onto specific tracks OR onto STEREO OUT (creates a new track!)
+    if !dropped_files.is_empty() {
+        if let Some(ptr) = os_drag_ptr {
+            if all_tracks_full_rect.contains(ptr) {
+                let t_idx = track_at_y(ptr.y);
+                let sample = if ptr.x >= wave_left {
+                    state.x_to_sample(ptr.x, wave_left)
+                } else {
+                    0
+                };
                 actions.push(TimelineAction::DropExternalFiles {
                     paths: dropped_files,
                     track_idx: t_idx,
+                    sample,
+                });
+            } else if state.show_stereo_out && stereo_out_full_rect.contains(ptr) {
+                let sample = if ptr.x >= wave_left {
+                    state.x_to_sample(ptr.x, wave_left)
+                } else {
+                    0
+                };
+                actions.push(TimelineAction::DropExternalFilesNewTrack {
+                    paths: dropped_files,
                     sample,
                 });
             }
@@ -1062,16 +1261,22 @@ pub fn draw_timeline(
     }
 
     // Release active drag on mouse up
-    if ui.input(|i| i.pointer.any_released()) {
-        if let DragMode::MoveAutoPointsGroup { track, .. } = state.drag_mode {
-            if track < project.tracks.len() {
-                project.tracks[track].automation.sort_dedup();
+    if ui.input(|i| i.pointer.any_released() || !i.pointer.any_down()) {
+        if ui.input(|i| i.pointer.any_released()) {
+            if let DragMode::MoveAutoPointsGroup { track, .. } = state.drag_mode {
+                if track < project.tracks.len() {
+                    project.tracks[track].automation.sort_dedup();
+                }
             }
+            state.drag_mode = DragMode::None;
+            state.undo_pushed_for_drag = false;
+            state.auto_group_drag_orig.clear();
+            state.clip_drag_items.clear();
         }
-        state.drag_mode = DragMode::None;
-        state.undo_pushed_for_drag = false;
-        state.auto_group_drag_orig.clear();
-        state.clip_drag_items.clear();
+        if !ui.input(|i| i.pointer.any_down()) {
+            state.auto_mod_click_consumed = false;
+            state.suppress_context_menu = false;
+        }
     }
 
     actions
@@ -2169,7 +2374,7 @@ fn draw_track_header(
                 .min_size(Vec2::new(26.0, 18.0));
 
                 let ms_tip = if tr.input_loopback {
-                    "Loopback record (stereo) — captures all system output excluding OBAE"
+                    "Loopback record (stereo) — captures all system output excluding TinyDAW"
                 } else {
                     "Toggle Recording Input: Mono (MO) / Stereo (ST)"
                 };
@@ -2211,7 +2416,7 @@ fn draw_track_header(
                             }),
                     )
                     .show_ui(ui, |ui| {
-                        // Built-in System Loopback (excludes OBAE's own playback, auto-switches track to Stereo!)
+                        // Built-in System Loopback (excludes TinyDAW's own playback, auto-switches track to Stereo!)
                         if ui
                             .selectable_label(
                                 tr.input_loopback,
@@ -2220,7 +2425,7 @@ fn draw_track_header(
                                     .strong(),
                             )
                             .on_hover_text(
-                                "Loopback record (stereo): record all system output audio WITHOUT OBAE's own playback",
+                                "Loopback record (stereo): record all system output audio WITHOUT TinyDAW's own playback",
                             )
                             .clicked()
                         {
@@ -2545,6 +2750,7 @@ fn draw_track_canvas(
         Color32::from_rgb(206, 214, 226)
     };
 
+    let mut clip_fx_rects: Vec<(u64, Rect)> = Vec::new();
     let clip_header_rects: Vec<(u64, Rect, Rect, u64, u64)> = track
         .clips
         .iter()
@@ -2674,8 +2880,62 @@ fn draw_track_canvas(
                 text_x = m_rect.right() + 4.0;
             }
 
-            if cx1 - text_x > 16.0 {
+            // Clip-Based Processing (`FX`) button right inside the clip header bar!
+            // Bright amber-gold when active; dimmed warm-amber when configured but bypassed; right-click toggles ON/OFF.
+            let mut name_right_limit = cx1 - 3.0;
+            if cx1 - cx0 >= 30.0 {
+                let fx_w = 22.0_f32;
+                let fx_rect = Rect::from_min_size(
+                    Pos2::new(cx1 - fx_w - 2.0, hdr_rect.top() + 2.0),
+                    Vec2::new(fx_w, (hdr_rect.height() - 4.0).max(9.0)),
+                );
+                let fx_active = clip.fx.is_active();
+                let fx_bypassed_cfg = !clip.fx.enabled && clip.fx.has_any_configured();
+                let fx_fill = if fx_active {
+                    Color32::from_rgb(245, 168, 42)
+                } else if fx_bypassed_cfg {
+                    Color32::from_rgb(72, 58, 36)
+                } else {
+                    Color32::from_rgb(52, 62, 78)
+                };
+                p.rect_filled(fx_rect, Rounding::same(2.0), fx_fill);
+                p.rect_stroke(
+                    fx_rect,
+                    Rounding::same(2.0),
+                    Stroke::new(
+                        0.9_f32,
+                        if fx_active {
+                            Color32::from_rgb(255, 226, 130)
+                        } else if fx_bypassed_cfg {
+                            Color32::from_rgb(195, 140, 48)
+                        } else {
+                            Color32::from_rgb(92, 108, 132)
+                        },
+                    ),
+                );
                 p.text(
+                    fx_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "FX",
+                    FontId::monospace(8.0),
+                    if fx_active {
+                        Color32::from_rgb(16, 18, 22)
+                    } else if fx_bypassed_cfg {
+                        Color32::from_rgb(235, 188, 95)
+                    } else {
+                        Color32::from_rgb(205, 215, 230)
+                    },
+                );
+                clip_fx_rects.push((clip.id, fx_rect));
+                name_right_limit = fx_rect.left() - 3.0;
+            }
+
+            if name_right_limit - text_x > 16.0 {
+                let clip_name_p = p.with_clip_rect(Rect::from_min_max(
+                    Pos2::new(text_x, hdr_rect.top()),
+                    Pos2::new(name_right_limit, hdr_rect.bottom()),
+                ));
+                clip_name_p.text(
                     Pos2::new(text_x, hdr_rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     &clip.name,
@@ -3340,14 +3600,14 @@ fn draw_track_canvas(
     const AUTO_POINT_HIT_RADIUS: f32 = 13.0;
 
     // Precompute screen centers of all automation points on this track for exact nearest-point hit-testing
-    let auto_centers: Vec<(usize, Pos2, f32)> = if state.show_automation {
-        project.tracks[t_idx]
-            .automation
-            .points
-            .iter()
+    let compute_auto_centers = |st: &TimelineState, pts: &[crate::model::AutomationPoint]| -> Vec<(usize, Pos2, f32)> {
+        if !st.show_automation {
+            return Vec::new();
+        }
+        pts.iter()
             .enumerate()
             .filter_map(|(idx, ap)| {
-                let x = state.sample_to_x(ap.sample, rect.left());
+                let x = st.sample_to_x(ap.sample, rect.left());
                 if x < rect.left() - AUTO_POINT_HIT_RADIUS
                     || x > rect.right() + AUTO_POINT_HIT_RADIUS
                 {
@@ -3357,9 +3617,105 @@ fn draw_track_canvas(
                 Some((idx, Pos2::new(x, y), ap.db))
             })
             .collect()
-    } else {
-        Vec::new()
     };
+
+    let mut auto_centers = compute_auto_centers(state, &project.tracks[t_idx].automation.points);
+
+    // IMMEDIATE PRE-PAINT modifier-click handling on automation dots:
+    // Executes BEFORE painting a single pixel of the automation curve/dots so
+    // `Control/Ctrl + Click` (instant 0.0 dB reset) and `Option/Alt + Click` (instant delete)
+    // take effect visually AND audibly on the exact frame of mouse-down (0ms lag, no mouse move needed!).
+    let mut handled_auto_mod_press = false;
+    if state.show_automation && !state.auto_mod_click_consumed {
+        let (live_ctrl, live_alt) = live_os_ctrl_alt();
+        let (ev_hit, any_prim, any_sec, mods_now, fallback_pos) = ui.input(|i| {
+            let mut found_ev: Option<(Pos2, bool, bool)> = None;
+            for ev in &i.events {
+                if let egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers,
+                } = ev
+                {
+                    let is_prim = *button == egui::PointerButton::Primary;
+                    let is_sec = *button == egui::PointerButton::Secondary;
+                    let c = modifiers.ctrl || i.modifiers.ctrl || live_ctrl;
+                    let a = modifiers.alt || i.modifiers.alt || live_alt;
+                    if (a && is_prim) || (c && (is_prim || (cfg!(target_os = "macos") && is_sec))) {
+                        found_ev = Some((*pos, a, c));
+                        break;
+                    }
+                }
+            }
+            (
+                found_ev,
+                i.pointer.primary_pressed() || i.pointer.primary_down(),
+                cfg!(target_os = "macos")
+                    && (i.pointer.secondary_pressed() || i.pointer.secondary_down()),
+                i.modifiers,
+                i.pointer
+                    .press_origin()
+                    .or(i.pointer.hover_pos())
+                    .or(i.pointer.latest_pos()),
+            )
+        });
+
+        let c_now = mods_now.ctrl || live_ctrl;
+        let a_now = mods_now.alt || live_alt;
+        let trigger = ev_hit.or_else(|| {
+            if (a_now && any_prim) || (c_now && (any_prim || any_sec)) {
+                fallback_pos.map(|p| (p, a_now, c_now))
+            } else {
+                None
+            }
+        });
+
+        if let Some((hit_pos, do_alt, do_ctrl)) = trigger {
+            if clip_rect.contains(hit_pos) {
+                let hit_pidx = auto_centers
+                    .iter()
+                    .filter_map(|&(idx, center, _)| {
+                        let d = hit_pos.distance(center);
+                        if d <= AUTO_POINT_HIT_RADIUS {
+                            Some((idx, d))
+                        } else {
+                            None
+                        }
+                    })
+                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(idx, _)| idx);
+
+                if let Some(pidx) = hit_pidx {
+                    state.pending_play_seek = None;
+                    state.drag_mode = DragMode::None;
+                    state.auto_mod_click_consumed = true;
+                    state.suppress_context_menu = true;
+                    project.focused_track = t_idx;
+                    if do_alt {
+                        project.push_undo();
+                        project.tracks[t_idx].automation.remove_point_index(pidx);
+                        state.selected_auto_points = None;
+                        actions.push(TimelineAction::GraphChanged);
+                    } else if do_ctrl {
+                        if let Some(ap) = project.tracks[t_idx].automation.points.get(pidx) {
+                            if ap.db.abs() > 0.005 {
+                                project.push_undo();
+                                project.tracks[t_idx].automation.points[pidx].db = 0.0;
+                                actions.push(TimelineAction::GraphChanged);
+                            }
+                        }
+                        state.selected_auto_points = Some((t_idx, vec![pidx]));
+                    }
+                    // Immediately recompute centers BEFORE painting so the dot updates on THIS exact frame!
+                    auto_centers =
+                        compute_auto_centers(state, &project.tracks[t_idx].automation.points);
+                    ui.ctx().request_repaint();
+                    handled_auto_mod_press = true;
+                }
+            }
+        }
+    }
 
     let find_nearest_auto_point = |query: Pos2| -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
@@ -3540,8 +3896,17 @@ fn draw_track_canvas(
 
     let mods = ui.input(|i| i.modifiers);
 
-    // Visual cursor feedback (automation point > fade handle/curve > trim corner > clip drag!)
-    if hovered_auto_point.is_some() {
+    let hovered_fx_clip = pointer_pos.and_then(|pos| {
+        clip_fx_rects
+            .iter()
+            .find(|(_, r)| r.contains(pos))
+            .map(|&(cid, _)| cid)
+    });
+
+    // Visual cursor feedback (FX button > automation point > fade handle/curve > trim corner > clip drag!)
+    if hovered_fx_clip.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    } else if hovered_auto_point.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     } else if let Some(fh) = hovered_fade {
         match fh {
@@ -3564,6 +3929,14 @@ fn draw_track_canvas(
     }
 
     // Check press_origin FIRST so fast drags/clicks never slip off an automation dot, fade, or trim handle!
+    let press_fx_clip = press_origin
+        .or_else(|| resp.interact_pointer_pos())
+        .and_then(|pos| {
+            clip_fx_rects
+                .iter()
+                .find(|(_, r)| r.contains(pos))
+                .map(|&(cid, _)| cid)
+        });
     let press_auto_point = press_origin
         .or_else(|| resp.interact_pointer_pos())
         .and_then(&find_nearest_auto_point);
@@ -3574,36 +3947,49 @@ fn draw_track_canvas(
         .or_else(|| resp.interact_pointer_pos())
         .and_then(&find_trim_hit);
 
-    // IMMEDIATE modifier-click actions on automation dots (fires on pointer press BEFORE drag can steal it,
-    // fixing Windows Alt / AltGr + click delete AND enabling Control/Ctrl + click reset to 0.0 dB!):
-    let mut handled_auto_mod_press = false;
+    // Immediate clicks on clip header `FX` button:
+    // - Left-click: open Clip-Based Processing window (Pan, EQ, CMP, DLY, RVB)
+    // - Right-click: toggle Clip FX ON / Bypassed immediately (without opening context menu!)
     let primary_just_pressed = ui.input(|i| i.pointer.primary_pressed());
-    if primary_just_pressed
-        && state.show_automation
-        && (mods.alt || mods.ctrl)
-        && pointer_pos.map(|p| clip_rect.contains(p)).unwrap_or(false)
-    {
-        if let Some(pidx) = pointer_pos.and_then(&find_nearest_auto_point) {
-            state.pending_play_seek = None;
-            state.drag_mode = DragMode::None;
-            project.focused_track = t_idx;
-            if mods.alt {
-                // Alt / AltGr (Windows) or Option (macOS) + Click on dot -> delete dot immediately!
-                project.push_undo();
-                project.tracks[t_idx].automation.remove_point_index(pidx);
-                state.selected_auto_points = None;
-                actions.push(TimelineAction::GraphChanged);
+    let secondary_just_pressed = ui.input(|i| i.pointer.secondary_pressed());
+    let mut handled_fx_right_click = false;
+    if !handled_auto_mod_press && !state.auto_mod_click_consumed {
+        if primary_just_pressed {
+            if let Some(fx_cid) = pointer_pos.and_then(|pos| {
+                clip_fx_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(pos))
+                    .map(|&(cid, _)| cid)
+            }) {
+                state.pending_play_seek = None;
+                state.drag_mode = DragMode::None;
+                state.selected_clip = Some((t_idx, fx_cid));
+                project.focused_track = t_idx;
+                actions.push(TimelineAction::OpenClipFx {
+                    track_idx: t_idx,
+                    clip_id: fx_cid,
+                });
+                ui.ctx().request_repaint();
                 handled_auto_mod_press = true;
-            } else if mods.ctrl {
-                // Control (macOS) / Ctrl (Windows) + Click on dot -> reset dot cleanly to 0.0 dB!
-                if let Some(ap) = project.tracks[t_idx].automation.points.get(pidx) {
-                    if ap.db.abs() > 0.005 {
-                        project.push_undo();
-                        project.tracks[t_idx].automation.points[pidx].db = 0.0;
-                        actions.push(TimelineAction::GraphChanged);
-                    }
-                }
-                state.selected_auto_points = Some((t_idx, vec![pidx]));
+            }
+        } else if secondary_just_pressed {
+            if let Some(fx_cid) = pointer_pos.and_then(|pos| {
+                clip_fx_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(pos))
+                    .map(|&(cid, _)| cid)
+            }) {
+                state.pending_play_seek = None;
+                state.drag_mode = DragMode::None;
+                state.suppress_context_menu = true;
+                state.selected_clip = Some((t_idx, fx_cid));
+                project.focused_track = t_idx;
+                actions.push(TimelineAction::ToggleClipFx {
+                    track_idx: t_idx,
+                    clip_id: fx_cid,
+                });
+                ui.ctx().request_repaint();
+                handled_fx_right_click = true;
                 handled_auto_mod_press = true;
             }
         }
@@ -3611,7 +3997,7 @@ fn draw_track_canvas(
 
     // Double-click: delete auto dot, reset fade handle/curve, or add automation point!
     // Cancels any deferred Play-mode seek so Playhead keeps rolling smoothly without jumping back!
-    if handled_auto_mod_press {
+    if handled_auto_mod_press || state.auto_mod_click_consumed {
         // Already handled immediately on press above
     } else if resp.double_clicked() {
         state.pending_play_seek = None;
@@ -3753,8 +4139,8 @@ fn draw_track_canvas(
                     }
                 }
                 // Plain click on automation point keeps Playhead & Selection untouched!
-            } else if press_fade_hit.is_some() || press_trim_hit.is_some() {
-                // Clicking a clip fade or bottom trim handle focuses track without moving Playhead/Selection!
+            } else if press_fade_hit.is_some() || press_trim_hit.is_some() || press_fx_clip.is_some() {
+                // Clicking a clip fade, bottom trim, or FX button focuses track without moving Playhead/Selection!
                 state.pending_play_seek = None;
                 project.focused_track = t_idx;
             } else if mods.alt {
@@ -3881,7 +4267,7 @@ fn draw_track_canvas(
         }
     }
 
-    if !handled_auto_mod_press && resp.drag_started() {
+    if !handled_auto_mod_press && !state.auto_mod_click_consumed && press_fx_clip.is_none() && resp.drag_started() {
         state.pending_play_seek = None;
         if let Some(pos) = press_origin.or_else(|| resp.interact_pointer_pos()) {
             state.undo_pushed_for_drag = false;
@@ -4056,6 +4442,7 @@ fn draw_track_canvas(
                             primary_clip_id: primary_new_id,
                             sync_selection: false,
                             is_duplicate_drag: true,
+                            started_on_header: clicked_hdr,
                         };
                         actions.push(TimelineAction::GraphChanged);
                     }
@@ -4090,6 +4477,7 @@ fn draw_track_canvas(
                             primary_clip_id: mid_id,
                             sync_selection: true,
                             is_duplicate_drag: false,
+                            started_on_header: true,
                         };
                         actions.push(TimelineAction::GraphChanged);
                     } else {
@@ -4130,6 +4518,7 @@ fn draw_track_canvas(
                             primary_clip_id: *clip_id,
                             sync_selection: matches_sel,
                             is_duplicate_drag: false,
+                            started_on_header: clicked_hdr,
                         };
                     }
                 }
@@ -4412,26 +4801,12 @@ fn draw_track_canvas(
                     primary_clip_id,
                     sync_selection,
                     is_duplicate_drag,
+                    started_on_header,
                 } if origin_track == t_idx => {
-                    ui.ctx().set_cursor_icon(if is_duplicate_drag {
-                        egui::CursorIcon::Copy
-                    } else {
-                        egui::CursorIcon::Grabbing
-                    });
                     if !state.undo_pushed_for_drag {
                         project.push_undo();
                         state.undo_pushed_for_drag = true;
                     }
-
-                    let cur_s = state.x_to_sample(pos.x, rect.left()) as i64;
-                    let raw_delta_s = cur_s - anchor_sample;
-                    let min_orig_start = state
-                        .clip_drag_items
-                        .iter()
-                        .map(|&(_, _, _, st)| st)
-                        .min()
-                        .unwrap_or(0) as i64;
-                    let delta_s = raw_delta_s.max(-min_orig_start);
 
                     let hover_track = if let Some(first) = track_y_bounds.first() {
                         if pos.y < first.0 {
@@ -4447,6 +4822,33 @@ fn draw_track_canvas(
                     } else {
                         anchor_track
                     };
+
+                    // Holding Shift while dragging clips to another track locks the horizontal position
+                    // (delta_s = 0) so the clip stays at the exact same timeline timestamp!
+                    let shift_vertical_lock =
+                        mods.shift && (started_on_header || hover_track != anchor_track);
+
+                    ui.ctx().set_cursor_icon(if is_duplicate_drag {
+                        egui::CursorIcon::Copy
+                    } else if shift_vertical_lock {
+                        egui::CursorIcon::ResizeVertical
+                    } else {
+                        egui::CursorIcon::Grabbing
+                    });
+
+                    let cur_s = state.x_to_sample(pos.x, rect.left()) as i64;
+                    let raw_delta_s = if shift_vertical_lock {
+                        0
+                    } else {
+                        cur_s - anchor_sample
+                    };
+                    let min_orig_start = state
+                        .clip_drag_items
+                        .iter()
+                        .map(|&(_, _, _, st)| st)
+                        .min()
+                        .unwrap_or(0) as i64;
+                    let delta_s = raw_delta_s.max(-min_orig_start);
 
                     if state.clip_drag_items.len() == 1 {
                         let (cid, _orig_t, cur_t, orig_s) = state.clip_drag_items[0];
@@ -4517,10 +4919,16 @@ fn draw_track_canvas(
         }
     }
 
-    // Right-click Context Menu (lock target clip at the exact moment of right-click so hovering
-    // across the track/menu never switches or clears the selected clip actions!)
-    if resp.secondary_clicked() {
+    // Right-click Context Menu (lock target clip & timestamp at the exact moment of right-click!)
+    // Suppressed when right-clicking the clip `FX` badge (toggles FX ON/OFF) or macOS Ctrl+Click on an automation dot.
+    let suppress_ctx = state.suppress_context_menu
+        || handled_fx_right_click
+        || hovered_fx_clip.is_some()
+        || (cfg!(target_os = "macos") && mods.ctrl);
+    if resp.secondary_clicked() && !handled_auto_mod_press && !suppress_ctx {
         let click_pos = resp.interact_pointer_pos().or(pointer_pos);
+        state.context_menu_track_sample =
+            click_pos.map(|pos| state.x_to_sample(pos.x, rect.left()));
         let hit = click_pos.and_then(|pos| {
             clip_header_rects
                 .iter()
@@ -4537,6 +4945,7 @@ fn draw_track_canvas(
         }
     }
 
+    if resp.context_menu_opened() || !suppress_ctx {
     resp.context_menu(|ui| {
         // Preserve multi-track selection if right-clicking inside an already selected track!
         if !project.is_track_selected(t_idx) {
@@ -4658,6 +5067,36 @@ fn draw_track_canvas(
                 ui.close_menu();
             }
 
+            if ui.button("Clip FX (Pan / EQ / CMP / DLY / RVB)...").clicked() {
+                actions.push(TimelineAction::OpenClipFx {
+                    track_idx: t_idx,
+                    clip_id: cid,
+                });
+                ui.close_menu();
+            }
+            if ui.button("LEFT MONO Override (L → L+R)").clicked() {
+                actions.push(TimelineAction::OverrideClipMono {
+                    track_idx: t_idx,
+                    clip_id: cid,
+                    use_right: false,
+                });
+                ui.close_menu();
+            }
+            if ui.button("RIGHT MONO Override (R → L+R)").clicked() {
+                actions.push(TimelineAction::OverrideClipMono {
+                    track_idx: t_idx,
+                    clip_id: cid,
+                    use_right: true,
+                });
+                ui.close_menu();
+            }
+            if ui.button("Export Reversed to Clip List").clicked() {
+                actions.push(TimelineAction::ExportClipReversedToClipList {
+                    track_idx: t_idx,
+                    clip_id: cid,
+                });
+                ui.close_menu();
+            }
             ui.menu_button("Make Clip Mono From ▸", |ui| {
                 for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                     if ui.button(src.label()).clicked() {
@@ -4709,11 +5148,26 @@ fn draw_track_canvas(
         }
 
         ui.label(
-            RichText::new(format!("Track {} — OBAE Edit", t_idx + 1))
+            RichText::new(format!("Track {} — TinyDAW Edit", t_idx + 1))
                 .size(11.0)
                 .color(Color32::from_rgb(185, 198, 218))
                 .strong(),
         );
+        if let Some(drop_s) = state.context_menu_track_sample {
+            if ui
+                .button(format!(
+                    "Import Audio File Here ({})...",
+                    crate::model::format_timecode_full(drop_s, project.sample_rate)
+                ))
+                .clicked()
+            {
+                actions.push(TimelineAction::ImportAudioAt {
+                    track_idx: t_idx,
+                    sample: drop_s,
+                });
+                ui.close_menu();
+            }
+        }
         ui.menu_button("Make Track Mono From ▸", |ui| {
             for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                 if ui.button(src.label()).clicked() {
@@ -4843,6 +5297,7 @@ fn draw_track_canvas(
             ui.close_menu();
         }
     });
+    }
 }
 
 fn clip_group_color(gid: u64) -> Color32 {
@@ -5293,6 +5748,219 @@ fn draw_dashed_vline(painter: &egui::Painter, x: f32, y0: f32, y1: f32, stroke: 
 // Keep Arc import utilized cleanly
 #[allow(dead_code)]
 fn _keep_arc(_: Option<Arc<AudioBuffer>>) {}
+
+/// Query live `(ctrl_down, alt_down)` directly from the OS on macOS as a zero-lag supplement to winit modifiers.
+#[cfg(target_os = "macos")]
+fn live_os_ctrl_alt() -> (bool, bool) {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+    unsafe {
+        let msg_u64: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 =
+            std::mem::transmute(objc_msgSend as *const ());
+        let cls = objc_getClass(b"NSEvent\0".as_ptr() as *const c_char);
+        if cls.is_null() {
+            return (false, false);
+        }
+        let flags = msg_u64(
+            cls,
+            sel_registerName(b"modifierFlags\0".as_ptr() as *const c_char),
+        );
+        // NSEventModifierFlagControl = 1 << 18, NSEventModifierFlagOption = 1 << 19
+        ((flags & (1 << 18)) != 0, (flags & (1 << 19)) != 0)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn live_os_ctrl_alt() -> (bool, bool) {
+    (false, false)
+}
+
+/// Query real-time pointer position inside TinyDAW's egui viewport during OS Finder/Explorer file drags
+/// (winit 0.30 does NOT emit CursorMoved events during NSDraggingSession or Win32 IDropTarget drags!).
+#[cfg(target_os = "macos")]
+fn live_os_drag_pointer_pos(ctx: &egui::Context) -> Option<Pos2> {
+    use std::ffi::{c_char, c_void};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    unsafe {
+        let msg_ptr: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_usize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_ptr_usize: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_bool: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8 =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_point: unsafe extern "C" fn(*mut c_void, *mut c_void) -> NSPoint =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_point_from_pt: unsafe extern "C" fn(*mut c_void, *mut c_void, NSPoint) -> NSPoint =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_point_from_pt_view: unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            NSPoint,
+            *mut c_void,
+        ) -> NSPoint = std::mem::transmute(objc_msgSend as *const ());
+
+        let ns_event_cls = objc_getClass(b"NSEvent\0".as_ptr() as *const c_char);
+        let ns_app_cls = objc_getClass(b"NSApplication\0".as_ptr() as *const c_char);
+        if ns_event_cls.is_null() || ns_app_cls.is_null() {
+            return None;
+        }
+        let mouse_screen = msg_point(
+            ns_event_cls,
+            sel_registerName(b"mouseLocation\0".as_ptr() as *const c_char),
+        );
+        let app = msg_ptr(
+            ns_app_cls,
+            sel_registerName(b"sharedApplication\0".as_ptr() as *const c_char),
+        );
+        if app.is_null() {
+            return None;
+        }
+        let mut win = msg_ptr(
+            app,
+            sel_registerName(b"keyWindow\0".as_ptr() as *const c_char),
+        );
+        if win.is_null() {
+            win = msg_ptr(
+                app,
+                sel_registerName(b"mainWindow\0".as_ptr() as *const c_char),
+            );
+        }
+        if win.is_null() {
+            let wins = msg_ptr(
+                app,
+                sel_registerName(b"windows\0".as_ptr() as *const c_char),
+            );
+            if !wins.is_null() {
+                let count = msg_usize(wins, sel_registerName(b"count\0".as_ptr() as *const c_char));
+                let sel_at = sel_registerName(b"objectAtIndex:\0".as_ptr() as *const c_char);
+                let sel_vis = sel_registerName(b"isVisible\0".as_ptr() as *const c_char);
+                let sel_can_main =
+                    sel_registerName(b"canBecomeMainWindow\0".as_ptr() as *const c_char);
+                for idx in 0..count {
+                    let w = msg_ptr_usize(wins, sel_at, idx);
+                    if !w.is_null() && msg_bool(w, sel_vis) != 0 && msg_bool(w, sel_can_main) != 0 {
+                        win = w;
+                        break;
+                    }
+                }
+                if win.is_null() {
+                    for idx in 0..count {
+                        let w = msg_ptr_usize(wins, sel_at, idx);
+                        if !w.is_null() && msg_bool(w, sel_vis) != 0 {
+                            win = w;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if win.is_null() {
+            return None;
+        }
+        let win_pt = msg_point_from_pt(
+            win,
+            sel_registerName(b"convertPointFromScreen:\0".as_ptr() as *const c_char),
+            mouse_screen,
+        );
+        let view = msg_ptr(
+            win,
+            sel_registerName(b"contentView\0".as_ptr() as *const c_char),
+        );
+        if view.is_null() {
+            return None;
+        }
+        let view_pt = msg_point_from_pt_view(
+            view,
+            sel_registerName(b"convertPoint:fromView:\0".as_ptr() as *const c_char),
+            win_pt,
+            std::ptr::null_mut(),
+        );
+        let is_flipped = msg_bool(
+            view,
+            sel_registerName(b"isFlipped\0".as_ptr() as *const c_char),
+        ) != 0;
+        let z = ctx.zoom_factor().max(0.01) as f64;
+        let y_pts = if is_flipped {
+            view_pt.y
+        } else {
+            (ctx.screen_rect().height() as f64 * z) - view_pt.y
+        };
+        Some(Pos2::new((view_pt.x / z) as f32, (y_pts / z) as f32))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn live_os_drag_pointer_pos(ctx: &egui::Context) -> Option<Pos2> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+    const GA_ROOT: u32 = 2;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(lp_point: *mut POINT) -> i32;
+        fn WindowFromPoint(point: POINT) -> *mut std::ffi::c_void;
+        fn GetAncestor(hwnd: *mut std::ffi::c_void, ga_flags: u32) -> *mut std::ffi::c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, lpdw_process_id: *mut u32) -> u32;
+        fn ScreenToClient(hwnd: *mut std::ffi::c_void, lp_point: *mut POINT) -> i32;
+    }
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) == 0 {
+            return None;
+        }
+        let raw_hwnd = WindowFromPoint(pt);
+        if raw_hwnd.is_null() {
+            return None;
+        }
+        let hwnd = {
+            let root = GetAncestor(raw_hwnd, GA_ROOT);
+            if root.is_null() {
+                raw_hwnd
+            } else {
+                root
+            }
+        };
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != std::process::id() {
+            return None;
+        }
+        if ScreenToClient(hwnd, &mut pt) == 0 {
+            return None;
+        }
+        let ppp = ctx.pixels_per_point().max(0.01);
+        Some(Pos2::new(pt.x as f32 / ppp, pt.y as f32 / ppp))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn live_os_drag_pointer_pos(_ctx: &egui::Context) -> Option<Pos2> {
+    None
+}
 
 #[cfg(test)]
 mod follow_tests {

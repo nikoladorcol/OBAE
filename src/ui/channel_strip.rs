@@ -1,7 +1,7 @@
 use crate::dsp::{
     MasterBusSettings, MasterLimiterSettings, ReverbType, TrackCompSettings, TrackEqSettings,
 };
-use crate::model::Track;
+use crate::model::{ClipFxSettings, Track, TrackClip};
 use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Ui, Vec2};
 use std::f32::consts::PI;
 
@@ -1358,6 +1358,418 @@ fn draw_rotary_wet_dry_knob(
         FontId::monospace(8.5),
         Color32::from_rgb(155, 168, 185),
     );
+
+    changed
+}
+
+/// Compact floating studio window for Clip-Based Processing (`FX` button in clip header):
+/// Per-clip Pan, 4-Band EQ, 1:2.4 Compressor, Stereo Delay (DLY), and Stereo Reverb (RVB).
+pub fn draw_clip_fx_window(
+    ctx: &egui::Context,
+    clip: &mut TrackClip,
+    track_idx: usize,
+    open: &mut bool,
+) -> bool {
+    let mut changed = false;
+    let fx = &mut clip.fx;
+
+    egui::Window::new(format!("Clip FX — T{}: {}", track_idx + 1, clip.name))
+        .id(egui::Id::new("tinydaw_clip_fx_window"))
+        .open(open)
+        .resizable(false)
+        .default_width(310.0)
+        .show(ctx, |ui| {
+            let ptr_dbl =
+                ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+            let ptr_pos =
+                ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
+            // Header bar with Active status badge & Reset All button
+            ui.horizontal(|ui| {
+                let active = fx.is_active();
+                let mut master_on = fx.enabled;
+                if ui
+                    .checkbox(
+                        &mut master_on,
+                        RichText::new(if active {
+                            "● Active"
+                        } else if !fx.enabled && fx.has_any_configured() {
+                            "○ Bypassed"
+                        } else {
+                            "○ Inactive"
+                        })
+                        .font(FontId::monospace(10.0))
+                        .color(if active {
+                            Color32::from_rgb(245, 185, 65)
+                        } else {
+                            Color32::from_rgb(145, 155, 170)
+                        })
+                        .strong(),
+                    )
+                    .on_hover_text("Master Clip FX On/Off (right-click the FX badge on the clip to toggle)")
+                    .changed()
+                {
+                    fx.enabled = master_on;
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Reset All")
+                        .on_hover_text("Reset all Clip FX (Pan, EQ, CMP, DLY, RVB)")
+                        .clicked()
+                    {
+                        *fx = ClipFxSettings::default();
+                        changed = true;
+                    }
+                });
+            });
+
+            ui.separator();
+
+            // 1. Clip PAN (-1.0 .. 0.0 .. +1.0)
+            ui.horizontal(|ui| {
+                let pan_lbl = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new("PAN ")
+                                .font(FontId::monospace(10.5))
+                                .color(Color32::from_rgb(130, 215, 255))
+                                .strong(),
+                        )
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_text("Double-click to reset Clip Pan to Center (0)");
+                let pan_before = fx.pan;
+                let sl = ui
+                    .add(
+                        egui::Slider::new(&mut fx.pan, -1.0..=1.0)
+                            .step_by(0.01)
+                            .show_value(false),
+                    )
+                    .on_hover_text("Clip Pan L / R (double-click to reset to Center)");
+                let pan_pct = (fx.pan * 100.0).round() as i32;
+                let pan_txt = if pan_pct.abs() < 2 {
+                    "  C ".to_string()
+                } else if pan_pct < 0 {
+                    format!("L{:>3}", -pan_pct)
+                } else {
+                    format!("R{:>3}", pan_pct)
+                };
+                let pan_val = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(pan_txt)
+                                .font(FontId::monospace(10.0))
+                                .color(if pan_pct.abs() < 2 {
+                                    Color32::from_rgb(160, 175, 195)
+                                } else {
+                                    Color32::from_rgb(130, 215, 255)
+                                }),
+                        )
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_text("Double-click to reset Clip Pan to Center (0)");
+                let sl_dbl = ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+                if sl.double_clicked()
+                    || sl_dbl
+                    || pan_lbl.double_clicked()
+                    || pan_val.double_clicked()
+                {
+                    fx.pan = 0.0;
+                    changed = true;
+                } else if sl.changed() && (sl.dragged() || sl.has_focus()) && (fx.pan - pan_before).abs() > 1e-4 {
+                    if fx.pan.abs() < 0.03 {
+                        fx.pan = 0.0;
+                    } else {
+                        fx.enabled = true;
+                    }
+                    changed = true;
+                }
+            });
+
+            ui.separator();
+
+            // 2. Clip 4-Band EQ
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut fx.eq.enabled,
+                        RichText::new("EQ (4-Band)")
+                            .font(FontId::monospace(10.5))
+                            .color(Color32::from_rgb(110, 210, 255))
+                            .strong(),
+                    )
+                    .changed()
+                {
+                    if fx.eq.enabled {
+                        fx.enabled = true;
+                    }
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Flat").clicked() {
+                        fx.eq = TrackEqSettings {
+                            enabled: fx.eq.enabled,
+                            ..Default::default()
+                        };
+                        changed = true;
+                    }
+                });
+            });
+            for (lbl, freq, val) in [
+                ("HIGH", "15.0k", &mut fx.eq.high_db),
+                ("HI-M", " 3.5k", &mut fx.eq.high_mid_db),
+                ("LO-M", " 600 ", &mut fx.eq.mid_db),
+                ("LOW ", " 100 ", &mut fx.eq.low_db),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} {}", lbl, freq))
+                            .font(FontId::monospace(9.5))
+                            .color(Color32::from_rgb(175, 190, 210)),
+                    );
+                    let before = *val;
+                    let sl = ui.add(
+                        egui::Slider::new(val, -12.0..=12.0)
+                            .step_by(0.5)
+                            .show_value(false),
+                    );
+                    let sl_dbl = ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+                    if sl.double_clicked() || sl_dbl {
+                        *val = 0.0;
+                        changed = true;
+                    } else if sl.changed() && (sl.dragged() || sl.has_focus()) && (*val - before).abs() > 1e-4 {
+                        if !fx.eq.enabled && val.abs() > 0.05 {
+                            fx.eq.enabled = true;
+                            fx.enabled = true;
+                        }
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{:+5.1} dB", *val))
+                            .font(FontId::monospace(9.5))
+                            .color(if val.abs() > 0.05 {
+                                Color32::from_rgb(130, 220, 255)
+                            } else {
+                                Color32::from_rgb(140, 150, 165)
+                            }),
+                    );
+                });
+            }
+
+            ui.separator();
+
+            // 3. Clip One-Knob Compressor (CMP)
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut fx.comp.enabled,
+                        RichText::new("CMP (1:2.4)")
+                            .font(FontId::monospace(10.5))
+                            .color(Color32::from_rgb(245, 180, 65))
+                            .strong(),
+                    )
+                    .changed()
+                {
+                    if fx.comp.enabled {
+                        fx.enabled = true;
+                        if fx.comp.amount < 0.01 {
+                            fx.comp.amount = 0.35;
+                        }
+                    }
+                    changed = true;
+                }
+                let cmp_before = fx.comp.amount;
+                let sl = ui.add(
+                    egui::Slider::new(&mut fx.comp.amount, 0.0..=1.0)
+                        .step_by(0.01)
+                        .show_value(false),
+                );
+                let sl_dbl = ptr_dbl && ptr_pos.map(|p| sl.rect.contains(p)).unwrap_or(false);
+                if sl.double_clicked() || sl_dbl {
+                    fx.comp.amount = 0.0;
+                    changed = true;
+                } else if sl.changed() && (sl.dragged() || sl.has_focus()) && (fx.comp.amount - cmp_before).abs() > 1e-4 {
+                    if fx.comp.amount > 0.01 {
+                        fx.comp.enabled = true;
+                        fx.enabled = true;
+                    }
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(format!("{:>3.0}%", fx.comp.amount * 100.0))
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(245, 200, 110)),
+                );
+            });
+
+            ui.separator();
+
+            // 4. Clip Stereo Delay (DLY)
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut fx.delay.enabled,
+                        RichText::new("DLY (Delay)")
+                            .font(FontId::monospace(10.5))
+                            .color(Color32::from_rgb(95, 225, 205))
+                            .strong(),
+                    )
+                    .changed()
+                {
+                    if fx.delay.enabled {
+                        fx.enabled = true;
+                        if fx.delay.mix < 0.01 {
+                            fx.delay.mix = 0.25;
+                        }
+                    }
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Mix ")
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(175, 190, 210)),
+                );
+                let dly_mix_before = fx.delay.mix;
+                let sl = ui.add(
+                    egui::Slider::new(&mut fx.delay.mix, 0.0..=1.0)
+                        .step_by(0.01)
+                        .show_value(false),
+                );
+                if sl.changed() && (sl.dragged() || sl.has_focus()) && (fx.delay.mix - dly_mix_before).abs() > 1e-4 {
+                    if fx.delay.mix > 0.01 {
+                        fx.delay.enabled = true;
+                        fx.enabled = true;
+                    }
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(format!("{:>3.0}%", fx.delay.mix * 100.0))
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(130, 235, 215)),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Time")
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(175, 190, 210)),
+                );
+                let dly_time_before = fx.delay.time_ms;
+                let sl = ui.add(
+                    egui::Slider::new(&mut fx.delay.time_ms, 20.0..=1500.0)
+                        .step_by(5.0)
+                        .show_value(false),
+                );
+                if sl.changed() && (sl.dragged() || sl.has_focus()) && (fx.delay.time_ms - dly_time_before).abs() > 1e-3 {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(format!("{:>4.0}ms", fx.delay.time_ms))
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(130, 235, 215)),
+                );
+            });
+
+            ui.separator();
+
+            // 5. Clip Stereo Reverb (RVB)
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut fx.reverb.enabled,
+                        RichText::new("RVB (Reverb)")
+                            .font(FontId::monospace(10.5))
+                            .color(Color32::from_rgb(185, 145, 255))
+                            .strong(),
+                    )
+                    .changed()
+                {
+                    if fx.reverb.enabled {
+                        fx.enabled = true;
+                        if fx.reverb.mix < 0.01 {
+                            fx.reverb.mix = 0.25;
+                        }
+                    }
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (rt, lbl) in [(ReverbType::Long, "Long"), (ReverbType::Short, "Short")] {
+                        let sel = fx.reverb.reverb_type == rt;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(lbl)
+                                        .font(FontId::monospace(9.0))
+                                        .color(if sel { Color32::BLACK } else { Color32::from_rgb(190, 200, 215) })
+                                        .strong(),
+                                )
+                                .fill(if sel {
+                                    Color32::from_rgb(178, 138, 255)
+                                } else {
+                                    Color32::from_rgb(36, 42, 52)
+                                })
+                                .small(),
+                            )
+                            .clicked()
+                        {
+                            fx.reverb.reverb_type = rt;
+                            fx.reverb.enabled = true;
+                            fx.enabled = true;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Mix ")
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(175, 190, 210)),
+                );
+                let rvb_mix_before = fx.reverb.mix;
+                let sl = ui.add(
+                    egui::Slider::new(&mut fx.reverb.mix, 0.0..=1.0)
+                        .step_by(0.01)
+                        .show_value(false),
+                );
+                if sl.changed() && (sl.dragged() || sl.has_focus()) && (fx.reverb.mix - rvb_mix_before).abs() > 1e-4 {
+                    if fx.reverb.mix > 0.01 {
+                        fx.reverb.enabled = true;
+                        fx.enabled = true;
+                    }
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(format!("{:>3.0}%", fx.reverb.mix * 100.0))
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(200, 165, 255)),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Time")
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(175, 190, 210)),
+                );
+                let rvb_time_before = fx.reverb.reverb_time_secs;
+                let sl = ui.add(
+                    egui::Slider::new(&mut fx.reverb.reverb_time_secs, 0.2..=6.0)
+                        .step_by(0.1)
+                        .show_value(false),
+                );
+                if sl.changed() && (sl.dragged() || sl.has_focus()) && (fx.reverb.reverb_time_secs - rvb_time_before).abs() > 1e-3 {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(format!("{:>4.1} s", fx.reverb.reverb_time_secs))
+                        .font(FontId::monospace(9.5))
+                        .color(Color32::from_rgb(200, 165, 255)),
+                );
+            });
+        });
 
     changed
 }

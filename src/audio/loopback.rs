@@ -172,7 +172,7 @@ mod platform {
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, String>>(1);
 
             let thread = std::thread::Builder::new()
-                .name("obae-wasapi-loopback".to_string())
+                .name("tinydaw-wasapi-loopback".to_string())
                 .spawn(move || {
                     run_wasapi_loopback_thread(preferred_sr, shared, rec_txs, stop_c, ready_tx);
                 })
@@ -1068,7 +1068,7 @@ mod platform {
                     &one_i32 as *const i32 as *const c_void,
                 );
                 let uid_str = format!(
-                    "rs.radiobeograd.obae.loopback.{}.{}",
+                    "rs.radiobeograd.tinydaw.loopback.{}.{}",
                     std::process::id(),
                     AGG_COUNTER.fetch_add(1, Ordering::Relaxed)
                 );
@@ -1093,7 +1093,7 @@ mod platform {
                 );
 
                 let k_name = cf_str("name");
-                let v_name = cf_str("OBAE Loopback");
+                let v_name = cf_str("TinyDAW Loopback");
                 let v_uid = cf_str(&uid_str);
                 let k_private = cf_str("private");
                 let k_taps = cf_str("taps");
@@ -1219,7 +1219,7 @@ mod platform {
                 let shared_bg = shared;
                 let rec_txs_bg = rec_txs;
                 let pumper_thread = std::thread::Builder::new()
-                    .name("obae-macos-loopback-sync".to_string())
+                    .name("tinydaw-macos-loopback-sync".to_string())
                     .spawn(move || {
                         let mut silence_buf: Vec<(f32, f32)> = Vec::with_capacity(2048);
                         let sr_f = sr.max(1) as f64;

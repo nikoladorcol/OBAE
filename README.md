@@ -1,26 +1,26 @@
 <p align="center">
-  <img src="assets/obae_icon_512.png" alt="OBAE Logo" width="128" height="128" />
+  <img src="assets/obae_icon_512.png" alt="TinyDAW Logo" width="128" height="128" />
 </p>
 
-<h1 align="center">OBAE — Open Broadcast Audio Editor</h1>
+<h1 align="center">TinyDAW</h1>
 
 <p align="center">
-  <strong>Fast, standalone, cross-platform multi-track radio recording &amp; voice editing workstation built in Rust.</strong>
+  <strong>Fast, standalone, cross-platform multi-track audio recording &amp; voice editing workstation built in Rust.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/nikoladorcol/OBAE/releases/latest"><strong>⬇ Download Latest Release (macOS • Windows • Linux)</strong></a>
   &nbsp;•&nbsp;
-  <a href="OBAE_User_Guide.md"><strong>📖 User Guide</strong></a>
+  <a href="TinyDAW_User_Guide.md"><strong>📖 User Guide</strong></a>
   &nbsp;•&nbsp;
   <a href="LICENSE"><strong>⚖️ GPL-3.0 License</strong></a>
 </p>
 
 ---
 
-## Why OBAE?
+## Why TinyDAW?
 
-**OBAE (Open Broadcast Audio Editor)** is designed from the ground up for radio journalists, broadcast audio engineers, and fast voice/interview production. Inspired by classic three-cursor broadcast workstations, OBAE launches instantaneously as a single self-contained native binary with zero external dependencies, zero bloat, and keyboard-first editing speed.
+**TinyDAW** is a fast, standalone, cross-platform multi-track audio workstation designed from the ground up for radio journalists, broadcast audio engineers, and rapid voice/interview production. Inspired by classic three-cursor broadcast workstations, TinyDAW launches instantaneously as a single self-contained native binary with zero external dependencies, zero bloat, and keyboard-first editing speed.
 
 ## Key Features
 
@@ -33,26 +33,30 @@
   - Simultaneous multi-track recording across up to 16 tracks (`OVERWRITE` / `INSERT`) + **Pre-Roll Punch-In from Next Marker (`T` → `Space`)**.
   - **Broadcast Recording Safety Lock:** While recording is active, accidental playback/audition keys (`1`–`6`, `B`/`N`, `P`, `S`, `Esc`, Clip List preview, and timeline clicks) are locked out so only `Space` (or `■ Stop`) can end a live take.
   - **On-Demand Hardware Capture:** Opens your audio interface Capture stream *only* while a hardware track is armed — preventing pass-through feedback on broadcast consoles (such as Lawo / Digigram setups).
-  - **Built-in `Loopback record (stereo)` per track:** Captures all system/PC output audio **excluding OBAE's own playback** with zero virtual cables (WASAPI Process Loopback on Windows 10/11, CoreAudio Process Taps on macOS 14.2+), with 1:1 playhead sync even during silence.
-- **Fast Non-Destructive Editing, Clip Groups, Overlap X-Fade & Pro Tools Automation:**
-  - **Clip Groups & `Option`/`Alt+Drag` Duplicate:** Hold `Option` (macOS) / `Alt` (Windows) + Click clips across multiple tracks to group them (`[G#]` badge) for synchronized moving, deleting, and duplicating, with **`Remove from Clip Group`** on any grouped clip. Hold `Option`/`Alt` + Drag any clip or group to duplicate and place it anywhere.
+  - **Built-in `Loopback record (stereo)` per track:** Captures all system/PC output audio **excluding TinyDAW's own playback** with zero virtual cables (WASAPI Process Loopback on Windows 10/11, CoreAudio Process Taps on macOS 14.2+), with 1:1 playhead sync even during silence.
+- **Fast Non-Destructive Editing, Direct Track Import, Clip Groups, Overlap X-Fade & Pro Tools Automation:**
+  - **Direct Audio Drop & `STEREO OUT` New-Track Drop:** Drop OS audio files onto any track (or right-click → `Import Audio File Here...`) to place directly at that exact timestamp AND add to the Clip List. Drop an OS audio file or Clip List item onto the bottom **`STEREO OUT`** strip to create a new track at that exact position.
+  - **`Shift + Drag` Vertical Lock, Clip Groups & `Option`/`Alt+Drag` Duplicate:** Hold `Shift` while dragging a clip (or Clip Group) across tracks to keep its exact horizontal timestamp locked. Hold `Option` (macOS) / `Alt` (Windows) + Click clips across multiple tracks to group them (`[G#]` badge), or `Option`/`Alt + Drag` to duplicate anywhere.
+  - **Clip Reverse & Instant Left/Right Mono Override:** Right-click any clip → `Export Reversed to Clip List`, `LEFT MONO Override (L → L+R)`, or `RIGHT MONO Override (R → L+R)` (in-place, single Undo step).
   - **Auto-Match Overlap X-Fade, Logic-Style Corner Fades & Non-Destructive Clip Trim:** Overlapping clips on a track automatically crossfade across the exact overlap length (or fixed `0–2000 ms`). Drag a clip's **top corners** for live curved Fade In/Out and **bottom corners** for non-destructive Clip Trim / Shrink-Resize. Toggle **Mute Clip** (`Option+M` / `Alt+M`), and preview full-length transparent ghost clips when dragging from the Clip List.
   - Multi-track **Ripple Delete**, **Split Clip at Playhead (`S`)**, Erase, Crop Both, Copy/Cut/Paste, Insert Silence presets, **Instant Slice-on-Click** with continuous cross-track dragging, and **Delete All Markers** via right-click on any marker.
-  - 100-level Undo/Redo, multi-track `SYNC` locking, `SNAP`, Peak Normalize (`Q`), Fade In/Out (`I`/`O`), ±1 dB selection gain ramps, Play-safe double-click automation dots, `Alt/Option+Click` dot delete, `Ctrl+Click` dot `0.0 dB` reset, neighbor-clamped automation dots, and marquee multi-select for automation breakpoints.
-- **Per-Track Channel Strip (`EQ`, `CMP`, `SLM`, `LIM`, `PAN`, `RVB`, `DLY`) & `STEREO OUT` Master Bus:**
+  - 100-level Undo/Redo, multi-track `SYNC` locking, `SNAP`, Peak Normalize (`Q`), Fade In/Out (`I`/`O`), ±1 dB selection gain ramps, Play-safe double-click automation dots, `Alt/Option+Click` dot delete, instant `Ctrl+Click` dot `0.0 dB` reset, neighbor-clamped automation dots, and marquee multi-select for automation breakpoints.
+- **Clip-Based Processing (`FX`), Per-Track Channel Strip & `STEREO OUT` Master Bus:**
+  - **Per-Clip Processing (`FX` button in every clip header):** Apply independent **Pan**, **4-Band EQ**, **CMP (1:2.4)**, **DLY (Stereo Delay)**, and **RVB (Stereo Reverb)** to any individual clip (all effects start off; right-click the `FX` badge to toggle Clip FX ON/OFF). Active clips light up amber-gold and render identically in real-time playback and offline exports.
   - Per-track **4-Band Broadcast EQ (`EQ`, `100 Hz / 600 Hz / 3.5 kHz / 15.0 kHz`)**, **One-Knob 1:2.4 Compressor (`CMP`)**, **Broadcast Field-Recording Soft Limiter (`SLM`)** (with optional undoable *Bake to Track*), and **Brickwall Peak Limiter (`LIM`)** — all with right-click quick-bypass.
   - Per-track **Stereo Pan (`PAN` L/C/R, double-click resets to Center)**, **Stereo Reverb (`RVB`)** (*Short / Long* type, Wet/Dry knob, RT60 `0.2–6.0 s`), and **Stereo Delay (`DLY`)** (Wet/Dry knob, Delay Time `20–1500 ms`) below every track's volume fader.
   - Fixed **`STEREO OUT`** Master Bus with Master Volume, 4-Band EQ, 1:2.4 Comp, and **Broadcast Brickwall Peak Limiter** (`-1 / -3 / -9 dB` presets), applied identically to real-time playback and offline exports.
   - Unified `-60..+6 dB` broadcast PPM meter with 7-segment peak readout (auto-switching `IN`/`OUT`).
 - **Clip List, Bulk Export & Automatic Daily Backup:**
-  - Background-threaded **Selection → Clip List (`F9`)**, **Multi-Track Sum → Clip List**, **Inverted Selection (`Shift+F9`)**, and **Make Mono** renders.
+  - Background-threaded **Selection → Clip List (`F9`)**, **Multi-Track Sum → Clip List**, **Inverted Selection (`Shift+F9`)**, **Reverse Clip**, and **Make Mono** renders.
   - Export **WAV** (`16/24-bit PCM`, `32-bit float`, `44.1/48/96 kHz`), **MP3** (`128–320 kbps` CBR), plus **AIFF/M4A/CAF** on macOS — single clip or **Bulk Export** of multi-selected clips.
-  - Optional **`File → Clip List Backup`** automatically saves compact 96 kbps MP3 safety backups in `BACKUP/<d-m-y>/` right next to OBAE.
-- **Accessibility (Low-Vision UI Scale `100%–150%`) & Unsaved-Changes Protection:**
-  - One-click **`Aa`** UI Scale selector in the top-right bar (and `View → UI Scale / Low Vision`) scales the entire interface cleanly to `115%`, `125%`, `140%`, or `150%` (saved automatically across restarts).
-  - Confirmation modal on exit whenever a project has unsaved changes (`Save & Quit`, `Discard & Quit`, `Cancel`).
-- **Self-Contained `.obae` Projects & Built-in Documentation:**
-  - Saving `Show.obae` creates a clean `Show/` folder containing `Show/Show.obae` and lossless 24-bit WAV assets in `Show/media/`.
+  - Optional **`File → Clip List Backup`** automatically saves compact 96 kbps MP3 safety backups in `BACKUP/<d-m-y>/` right next to TinyDAW.
+- **Portable Software Settings, Low-Vision UI Scale & Keyboard Exit Prompt:**
+  - **`File → Save Software Settings...` / `Load Software Settings...`** saves and restores all application preferences (audio devices, sample rate, audition/X-Fade, view toggles, UI scale, export options) as portable JSON without bundling projects or audio files.
+  - One-click **`Aa`** UI Scale selector (`100%–150%`) for Low-Vision accessibility.
+  - Confirmation modal on exit whenever a project has unsaved changes with underlined mnemonics & instant keyboard shortcuts: **`S`** (*Save*), **`D`** (*Don't Save*), **`C`** / `Esc` (*Cancel*).
+- **Self-Contained `.tdaw` (and `.obae`) Projects & Built-in Documentation:**
+  - Saving `Show.tdaw` creates a clean `Show/` folder containing `Show/Show.tdaw` and lossless 24-bit WAV assets in `Show/media/` (full backwards compatibility with `.obae` projects).
   - Platform-specific Keyboard Shortcuts (`F1`) and a full interactive English **User Guide** right inside the `Help` menu.
 
 ---
@@ -61,9 +65,9 @@
 
 Pre-built binaries for **macOS (Apple Silicon)**, **Windows (64-bit portable `.exe`)**, and **Linux (`x86_64`)** are published on the [**Releases**](https://github.com/nikoladorcol/OBAE/releases) page.
 
-- **Windows:** Download `OBAE-*-Windows-x64.exe` and double-click — 100% portable, no installer or DLLs required.
-- **macOS:** Download and unzip `OBAE-*-macOS-AppleSilicon.zip`, drag `OBAE.app` to Applications. *(Since beta builds are ad-hoc signed, right-click → Open on first launch if macOS Gatekeeper asks.)*
-- **Linux:** Download and extract `OBAE-*-Linux-x86_64.tar.gz` and run `./obae`.
+- **Windows:** Download `TinyDAW-*-Windows-x64.exe` and double-click — 100% portable, no installer or DLLs required.
+- **macOS:** Download and unzip `TinyDAW-*-macOS-AppleSilicon.zip`, drag `TinyDAW.app` to Applications. *(Since beta builds are ad-hoc signed, right-click → Open on first launch if macOS Gatekeeper asks.)*
+- **Linux:** Download and extract `TinyDAW-*-Linux-x86_64.tar.gz` and run `./tinydaw`.
 
 ---
 
@@ -74,13 +78,13 @@ Requires the [Rust toolchain](https://rustup.rs/) (stable).
 ### macOS
 ```bash
 cargo build --release
-./target/release/obae
+./target/release/tinydaw
 ```
 
 ### Windows (x86_64 MSVC)
 ```powershell
 cargo build --release
-.\target\release\obae.exe
+.\target\release\tinydaw.exe
 ```
 
 ### Linux (Debian / Ubuntu)
@@ -89,7 +93,7 @@ sudo apt-get update
 sudo apt-get install -y build-essential pkg-config libasound2-dev libgtk-3-dev \
   libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgl1-mesa-dev
 cargo build --release
-./target/release/obae
+./target/release/tinydaw
 ```
 
 ### Running Unit Tests
@@ -101,8 +105,8 @@ cargo test
 
 ## Documentation
 
-Read the full [**OBAE User Guide**](OBAE_User_Guide.md) (also accessible offline inside OBAE via **`Help → OBAE User Guide...`** and **`Help → OBAE Keyboard Shortcuts (F1)`**).
+Read the full [**TinyDAW User Guide**](TinyDAW_User_Guide.md) (also accessible offline inside TinyDAW via **`Help → TinyDAW User Guide...`** and **`Help → TinyDAW Keyboard Shortcuts (F1)`**).
 
 ## License
 
-OBAE is free and open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for full terms.
+TinyDAW is free and open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for full terms.
