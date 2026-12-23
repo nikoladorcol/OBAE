@@ -821,8 +821,8 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 );
                                 guide_bullet(
                                     ui,
-                                    "Automatic Crash Recovery (Restore Project / Restore Audio):",
-                                    "TinyDAW periodically saves a background recovery snapshot and spools live recordings to disk. After any unexpected crash or force-quit, reopening TinyDAW automatically offers Restore Project (full timeline + unfinished takes), Restore Audio (rescues all audio clips into a fresh Clip List), or Discard.",
+                                    "Automatic Crash Recovery (Restore Project & Audio):",
+                                    "TinyDAW periodically saves a background recovery snapshot and spools live recordings to disk. After any unexpected crash or force-quit, reopening TinyDAW automatically offers Restore Project & Audio (full timeline + Clip List + rescued recordings) or Cancel.",
                                 );
                                 guide_bullet(
                                     ui,

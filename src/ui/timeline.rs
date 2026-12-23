@@ -5641,6 +5641,7 @@ fn draw_stereo_out_strip(
         });
 
         // Row 2 (only when expanded): Master Volume slider (-60 .. +12 dB, double-click resets to 0.0 dB)
+        // Styled identically to the high-contrast track VOL bars!
         if !minimized {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -5653,19 +5654,40 @@ fn draw_stereo_out_strip(
                     .add(
                         egui::Label::new(
                             RichText::new("OUT")
-                                .font(FontId::monospace(8.5))
-                                .color(Color32::from_rgb(145, 158, 176)),
+                                .font(FontId::monospace(9.0))
+                                .color(Color32::from_rgb(205, 222, 242))
+                                .strong(),
                         )
                         .sense(Sense::click()),
                     )
                     .on_hover_text("Double-click to reset Stereo Out volume to 0.0 dB");
                 let sl = ui
-                    .add(
-                        egui::Slider::new(&mut project.master.volume_db, MIN_DB..=MAX_DB)
-                            .show_value(false)
-                            .step_by(0.5),
-                    )
-                    .on_hover_text("Master Volume (double-click to reset to 0.0 dB)");
+                    .scope(|ui| {
+                        let vis = ui.visuals_mut();
+                        vis.widgets.inactive.bg_fill = Color32::from_rgb(9, 13, 19);
+                        vis.widgets.inactive.weak_bg_fill = Color32::from_rgb(9, 13, 19);
+                        vis.widgets.inactive.bg_stroke =
+                            Stroke::new(1.1_f32, Color32::from_rgb(112, 160, 212));
+                        vis.widgets.inactive.fg_stroke =
+                            Stroke::new(1.6_f32, Color32::from_rgb(235, 246, 255));
+                        vis.widgets.hovered.bg_fill = Color32::from_rgb(14, 20, 28);
+                        vis.widgets.hovered.bg_stroke =
+                            Stroke::new(1.3_f32, Color32::from_rgb(130, 210, 255));
+                        vis.widgets.hovered.fg_stroke = Stroke::new(1.8_f32, Color32::WHITE);
+                        vis.widgets.active.bg_fill = Color32::from_rgb(16, 24, 34);
+                        vis.widgets.active.bg_stroke =
+                            Stroke::new(1.4_f32, Color32::from_rgb(250, 215, 95));
+                        vis.widgets.active.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
+                        vis.selection.bg_fill = Color32::from_rgb(46, 152, 232);
+                        ui.add(
+                            egui::Slider::new(&mut project.master.volume_db, MIN_DB..=MAX_DB)
+                                .show_value(false)
+                                .trailing_fill(true)
+                                .step_by(0.5),
+                        )
+                        .on_hover_text("Master Volume (double-click to reset to 0.0 dB)")
+                    })
+                    .inner;
                 let vol_txt = if project.master.volume_db <= MIN_DB + 0.5 {
                     "-∞".to_string()
                 } else {
@@ -5675,8 +5697,8 @@ fn draw_stereo_out_strip(
                     .add(
                         egui::Label::new(
                             RichText::new(vol_txt)
-                                .font(FontId::monospace(9.0))
-                                .color(Color32::from_rgb(200, 212, 228)),
+                                .font(FontId::monospace(9.5))
+                                .color(Color32::from_rgb(228, 238, 250)),
                         )
                         .sense(Sense::click()),
                     )

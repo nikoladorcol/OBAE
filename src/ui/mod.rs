@@ -79,7 +79,6 @@ struct ActiveRecording {
 /// Summary of crash-recovery artifacts detected at startup after an unclean exit / crash.
 #[derive(Clone, Debug)]
 struct PendingRecoveryInfo {
-    has_project_snapshot: bool,
     project_name: String,
     audio_clip_count: usize,
     live_take_count: usize,
@@ -163,6 +162,12 @@ pub struct ObaeApp {
     autosave_dirty_seq: u64,
     last_autosaved_seq: u64,
     last_autosave_instant: Instant,
+    /// Last observed main window position, size, and maximized state for Save/Load Software Settings.
+    last_window_pos: Option<[f32; 2]>,
+    last_window_size: Option<[f32; 2]>,
+    last_window_maximized: bool,
+    /// Default minimal/normal view applied when creating new tracks (persisted in Software Settings).
+    default_track_minimal_view: bool,
 }
 
 impl ObaeApp {
@@ -257,12 +262,28 @@ impl ObaeApp {
             autosave_dirty_seq: 0,
             last_autosaved_seq: 0,
             last_autosave_instant: Instant::now(),
+            last_window_pos: None,
+            last_window_size: None,
+            last_window_maximized: false,
+            default_track_minimal_view: false,
         }
     }
 
     fn sync_graph(&mut self) {
         self.engine.update_graph(&self.project);
         self.autosave_dirty_seq = self.autosave_dirty_seq.wrapping_add(1);
+    }
+
+    fn add_track_with_prefs(&mut self) -> Option<usize> {
+        if self.project.add_track() {
+            let new_t = self.project.track_count() - 1;
+            if self.default_track_minimal_view {
+                self.project.tracks[new_t].minimal_view = true;
+            }
+            Some(new_t)
+        } else {
+            None
+        }
     }
 
     /// Spawn a zero-stutter background autosave snapshot for Crash Recovery when project state changed.
@@ -298,29 +319,50 @@ impl ObaeApp {
         });
     }
 
-    fn restore_recovered_project(&mut self) {
+    /// Unified crash recovery: restores the full autosaved project (tracks, clips, Clip FX, automation,
+    /// Clip List) + rescues any unfinished live recording takes onto their tracks & Clip List.
+    /// If `autosave.tdaw` is missing/unreadable, automatically rescues all WAV files from `media/` into Clip List!
+    fn restore_recovered_project_and_audio(&mut self) {
         self.stop_all();
         let autosave_dir = recovery_autosave_dir();
         let autosave_file = autosave_dir.join("autosave.tdaw");
+        let mut loaded_full_project = false;
         let mut restored_proj = if autosave_file.is_file() {
             match Project::load_project(&autosave_file) {
                 Ok(mut p) => {
-                    // Mark modified and clear file path so Cmd/Ctrl+S prompts where to save cleanly!
                     p.project_dir = None;
                     p.project_file = None;
                     p.modified = true;
+                    loaded_full_project = true;
                     p
                 }
-                Err(e) => {
-                    self.set_status(format!("Recovery project load warning: {}", e));
-                    Project::new(self.project.sample_rate)
-                }
+                Err(_) => Project::new(self.project.sample_rate),
             }
         } else {
             Project::new(self.project.sample_rate)
         };
 
         let target_sr = restored_proj.sample_rate;
+        let mut rescued_wav_cnt = 0usize;
+        if !loaded_full_project {
+            // Fallback if project JSON wasn't written yet: rescue every WAV asset into Clip List!
+            let start_id = restored_proj.alloc_id();
+            let rescued =
+                Project::load_recovery_audio_buffers(&autosave_dir, target_sr, start_id);
+            for (name, buf) in rescued {
+                let id = restored_proj.alloc_id();
+                let cloned = Arc::new(AudioBuffer::new(
+                    id,
+                    name.clone(),
+                    buf.sample_rate,
+                    buf.left.clone(),
+                    buf.right.clone(),
+                ));
+                restored_proj.add_to_clip_list(cloned, Some(name), None);
+                rescued_wav_cnt += 1;
+            }
+        }
+
         let rescued_live = load_rescued_live_takes(
             &recovery_live_takes_dir(),
             target_sr,
@@ -328,10 +370,14 @@ impl ObaeApp {
         );
         let live_cnt = rescued_live.len();
         for (meta, buf) in rescued_live {
-            while restored_proj.tracks.len() <= meta.track_idx && restored_proj.tracks.len() < MAX_TRACKS {
+            while restored_proj.tracks.len() <= meta.track_idx
+                && restored_proj.tracks.len() < MAX_TRACKS
+            {
                 restored_proj.add_track();
             }
-            let t_idx = meta.track_idx.min(restored_proj.tracks.len().saturating_sub(1));
+            let t_idx = meta
+                .track_idx
+                .min(restored_proj.tracks.len().saturating_sub(1));
             let name = buf.name.clone();
             restored_proj.commit_recording(t_idx, meta.start_sample, buf.clone(), meta.mode);
             restored_proj.add_to_clip_list(buf, Some(name), None);
@@ -360,59 +406,23 @@ impl ObaeApp {
                 "Restored project '{}' + {} unfinished live recording take(s) — press Save (Cmd/Ctrl+S) to keep",
                 self.project.name, live_cnt
             )
+        } else if !loaded_full_project && rescued_wav_cnt > 0 {
+            format!(
+                "Restored {} audio clip(s) into Clip List from crash recovery",
+                rescued_wav_cnt
+            )
         } else {
             format!(
-                "Restored project '{}' from crash recovery — press Save (Cmd/Ctrl+S) to keep",
+                "Restored project '{}' & audio from crash recovery — press Save (Cmd/Ctrl+S) to keep",
                 self.project.name
             )
         });
     }
 
-    fn restore_recovered_audio_only(&mut self) {
-        self.stop_all();
-        let target_sr = self.project.sample_rate;
-        let start_id = self.project.alloc_id();
-        let mut rescued = Project::load_recovery_audio_buffers(
-            &recovery_autosave_dir(),
-            target_sr,
-            start_id,
-        );
-        let live_start_id = start_id + rescued.len() as u64 + 1;
-        let live_takes =
-            load_rescued_live_takes(&recovery_live_takes_dir(), target_sr, live_start_id);
-        for (_, buf) in live_takes {
-            let name = buf.name.clone();
-            rescued.push((name, buf));
-        }
-
-        let mut added = 0usize;
-        for (name, buf) in rescued {
-            let id = self.project.alloc_id();
-            let cloned_buf = Arc::new(AudioBuffer::new(
-                id,
-                name.clone(),
-                buf.sample_rate,
-                buf.left.clone(),
-                buf.right.clone(),
-            ));
-            self.project.add_to_clip_list(cloned_buf, Some(name), None);
-            added += 1;
-        }
-        self.project.modified = added > 0;
-        self.pending_recovery = None;
-        clear_recovery_data_only();
-        self.sync_graph();
-        self.maybe_trigger_recovery_autosave(true);
-        self.set_status(format!(
-            "Restored {} audio clip(s) into Clip List from crash recovery",
-            added
-        ));
-    }
-
     fn discard_recovery(&mut self) {
         self.pending_recovery = None;
         clear_recovery_data_only();
-        self.set_status("Crash recovery data discarded — started fresh project");
+        self.set_status("Crash recovery cancelled — started fresh project");
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
@@ -1503,6 +1513,10 @@ impl ObaeApp {
     }
 
     fn collect_software_settings(&self) -> TinyDawSettings {
+        let track_minimal_views: Vec<bool> =
+            self.project.tracks.iter().map(|t| t.minimal_view).collect();
+        let all_minimal = !track_minimal_views.is_empty() && track_minimal_views.iter().all(|&m| m);
+        let track_syncs: Vec<bool> = self.project.tracks.iter().map(|t| t.sync).collect();
         TinyDawSettings {
             selected_output_dev: self.selected_output_dev.clone(),
             selected_input_dev: self.selected_input_dev.clone(),
@@ -1523,6 +1537,15 @@ impl ObaeApp {
             stereo_out_minimized: self.timeline.stereo_out_minimized,
             cliplist_backup_enabled: self.cliplist_backup_enabled,
             export_options: self.export_options,
+            default_track_minimal_view: all_minimal || self.default_track_minimal_view,
+            track_minimal_views,
+            track_syncs,
+            track_heights: self.timeline.track_heights.clone(),
+            vertical_zoom: self.timeline.vertical_zoom,
+            samples_per_px: self.timeline.samples_per_px,
+            window_pos: self.last_window_pos,
+            window_size: self.last_window_size,
+            window_maximized: self.last_window_maximized,
         }
     }
 
@@ -1560,7 +1583,52 @@ impl ObaeApp {
         self.timeline.show_stereo_out = cfg.show_stereo_out;
         self.timeline.stereo_out_minimized = cfg.stereo_out_minimized;
         self.cliplist_backup_enabled = cfg.cliplist_backup_enabled;
+        if self.cliplist_backup_enabled {
+            let _ = ensure_cliplist_backup_dir();
+        }
         self.export_options = cfg.export_options;
+
+        // Restore per-track minimal/normal view, sync flags, track heights, and waveform zooms
+        self.default_track_minimal_view = cfg.default_track_minimal_view;
+        for (i, tr) in self.project.tracks.iter_mut().enumerate() {
+            if let Some(&m) = cfg.track_minimal_views.get(i) {
+                tr.minimal_view = m;
+            } else {
+                tr.minimal_view = cfg.default_track_minimal_view;
+            }
+            if let Some(&sy) = cfg.track_syncs.get(i) {
+                tr.sync = sy;
+            }
+        }
+        if !cfg.track_heights.is_empty() {
+            self.timeline.track_heights = cfg.track_heights;
+        }
+        if cfg.vertical_zoom.is_finite() && cfg.vertical_zoom > 0.05 {
+            self.timeline.vertical_zoom = cfg.vertical_zoom.clamp(0.25, 8.0);
+        }
+        if cfg.samples_per_px.is_finite() && cfg.samples_per_px >= 1.0 {
+            self.timeline.samples_per_px = cfg.samples_per_px.clamp(1.0, 500_000.0);
+        }
+
+        // Restore window position, size, and maximized state cleanly
+        if cfg.window_maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            if let Some([w, h]) = cfg.window_size {
+                if w.is_finite() && h.is_finite() && w >= 800.0 && h >= 500.0 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                        w.clamp(1040.0, 7680.0),
+                        h.clamp(640.0, 4320.0),
+                    )));
+                }
+            }
+            if let Some([x, y]) = cfg.window_pos {
+                if x.is_finite() && y.is_finite() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x, y)));
+                }
+            }
+        }
 
         if audio_changed {
             self.recreate_audio_engine();
@@ -2281,6 +2349,20 @@ impl eframe::App for ObaeApp {
             HOOK_QUIT.call_once(route_macos_quit_menu_to_window_close);
         }
 
+        // Track live window position, size, and maximized state for Save Software Settings
+        ctx.input(|i| {
+            let vp = i.viewport();
+            if let Some(r) = vp.outer_rect {
+                self.last_window_pos = Some([r.min.x, r.min.y]);
+            }
+            if let Some(r) = vp.inner_rect {
+                self.last_window_size = Some([r.width(), r.height()]);
+            }
+            if let Some(maxed) = vp.maximized {
+                self.last_window_maximized = maxed;
+            }
+        });
+
         // Intercept window close / Quit when project has unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.project.modified && !self.allow_close_confirmed {
@@ -2642,7 +2724,7 @@ impl eframe::App for ObaeApp {
                         )
                         .clicked()
                     {
-                        if self.project.add_track() {
+                        if self.add_track_with_prefs().is_some() {
                             self.timeline.focus_new_track_view();
                             self.sync_graph();
                             self.set_status(format!(
@@ -3280,7 +3362,7 @@ impl eframe::App for ObaeApp {
                                 .on_hover_text("Add a new track (default 2, max 16)")
                                 .clicked()
                             {
-                                if self.project.add_track() {
+                                if self.add_track_with_prefs().is_some() {
                                     self.timeline.focus_new_track_view();
                                     self.sync_graph();
                                     self.set_status(format!(
@@ -3823,7 +3905,7 @@ impl eframe::App for ObaeApp {
                     }
                 }
                 TimelineAction::AddTrack => {
-                    if self.project.add_track() {
+                    if self.add_track_with_prefs().is_some() {
                         self.timeline.focus_new_track_view();
                         self.sync_graph();
                         self.set_status(format!(
@@ -4261,8 +4343,7 @@ impl eframe::App for ObaeApp {
                         .find(|c| c.id == clip_list_id)
                         .cloned()
                     {
-                        if self.project.add_track() {
-                            let new_t = self.project.track_count() - 1;
+                        if let Some(new_t) = self.add_track_with_prefs() {
                             self.project.select_only_track(new_t);
                             self.project
                                 .insert_buffer_on_track(new_t, sample, it.buffer, it.name.clone());
@@ -4288,8 +4369,7 @@ impl eframe::App for ObaeApp {
                     self.import_files_onto_track(paths, track_idx, sample);
                 }
                 TimelineAction::DropExternalFilesNewTrack { paths, sample } => {
-                    if self.project.add_track() {
-                        let new_t = self.project.track_count() - 1;
+                    if let Some(new_t) = self.add_track_with_prefs() {
                         self.project.select_only_track(new_t);
                         self.timeline.focus_new_track_view();
                         self.import_files_onto_track(paths, new_t, sample);
@@ -5055,39 +5135,24 @@ impl ObaeApp {
                     );
                 });
 
-            let mut do_restore_project = false;
-            let mut do_restore_audio = false;
-            let mut do_discard = false;
+            let mut do_restore_all = false;
+            let mut do_cancel = false;
 
-            let (k_p, k_a, k_d) = ctx.input(|i| {
+            let (k_r, k_c) = ctx.input(|i| {
                 let no_mod = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
                 (
-                    no_mod && (i.key_pressed(egui::Key::P) || i.key_pressed(egui::Key::R)),
-                    no_mod && i.key_pressed(egui::Key::A),
-                    (no_mod && i.key_pressed(egui::Key::D)) || i.key_pressed(egui::Key::Escape),
+                    no_mod && (i.key_pressed(egui::Key::R) || i.key_pressed(egui::Key::Enter)),
+                    (no_mod && i.key_pressed(egui::Key::C)) || i.key_pressed(egui::Key::Escape),
                 )
             });
-            if k_p && (rec_info.has_project_snapshot || rec_info.live_take_count > 0) {
-                do_restore_project = true;
-            } else if k_a {
-                do_restore_audio = true;
-            } else if k_d {
-                do_discard = true;
+            if k_r {
+                do_restore_all = true;
+            } else if k_c {
+                do_cancel = true;
             }
 
-            let make_mnemonic = |lead: &str, key_ch: &str, rest: &str, col: Color32| {
+            let make_mnemonic = |key_ch: &str, rest: &str, col: Color32| {
                 let mut job = egui::text::LayoutJob::default();
-                if !lead.is_empty() {
-                    job.append(
-                        lead,
-                        0.0,
-                        egui::TextFormat {
-                            font_id: FontId::proportional(13.0),
-                            color: col,
-                            ..Default::default()
-                        },
-                    );
-                }
                 job.append(
                     key_ch,
                     0.0,
@@ -5115,7 +5180,7 @@ impl ObaeApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .default_width(450.0)
+                .default_width(430.0)
                 .show(ctx, |ui| {
                     ui.add_space(4.0);
                     ui.label(
@@ -5143,7 +5208,7 @@ impl ObaeApp {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Choose 'Restore Project' to reopen your full timeline, or 'Restore Audio' to rescue all audio clips into a fresh Clip List.",
+                            "Would you like to restore your project and all rescued audio?",
                         )
                         .size(11.5)
                         .color(Color32::from_rgb(168, 182, 202)),
@@ -5153,64 +5218,39 @@ impl ObaeApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(
-                                rec_info.has_project_snapshot || rec_info.live_take_count > 0,
+                            .add(
                                 egui::Button::new(make_mnemonic(
-                                    "Restore ",
-                                    "P",
-                                    "roject",
+                                    "R",
+                                    "estore Project & Audio",
                                     Color32::WHITE,
                                 ))
                                 .fill(Color32::from_rgb(35, 128, 76)),
                             )
                             .on_hover_text(
-                                "Reopen full project timeline, tracks, Clip FX, automation & rescued recordings (Shortcut: P or R)",
+                                "Reopen full project timeline, tracks, Clip FX, automation, Clip List & rescued recordings (Shortcut: R / Enter)",
                             )
                             .clicked()
                         {
-                            do_restore_project = true;
+                            do_restore_all = true;
                         }
                         if ui
-                            .add(
-                                egui::Button::new(make_mnemonic(
-                                    "Restore ",
-                                    "A",
-                                    "udio",
-                                    Color32::WHITE,
-                                ))
-                                .fill(Color32::from_rgb(32, 102, 165)),
-                            )
-                            .on_hover_text(
-                                "Start a clean project and import all rescued audio files into the Clip List (Shortcut: A)",
-                            )
+                            .add(egui::Button::new(make_mnemonic(
+                                "C",
+                                "ancel",
+                                Color32::from_rgb(230, 236, 246),
+                            )))
+                            .on_hover_text("Discard recovery snapshot and start a fresh project (Shortcut: C / Esc)")
                             .clicked()
                         {
-                            do_restore_audio = true;
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(make_mnemonic(
-                                    "",
-                                    "D",
-                                    "iscard",
-                                    Color32::WHITE,
-                                ))
-                                .fill(Color32::from_rgb(138, 48, 48)),
-                            )
-                            .on_hover_text("Delete recovery snapshot and start fresh (Shortcut: D or Esc)")
-                            .clicked()
-                        {
-                            do_discard = true;
+                            do_cancel = true;
                         }
                     });
                     ui.add_space(2.0);
                 });
 
-            if do_restore_project {
-                self.restore_recovered_project();
-            } else if do_restore_audio {
-                self.restore_recovered_audio_only();
-            } else if do_discard {
+            if do_restore_all {
+                self.restore_recovered_project_and_audio();
+            } else if do_cancel {
                 self.discard_recovery();
             }
         }
@@ -5259,6 +5299,32 @@ struct TinyDawSettings {
     cliplist_backup_enabled: bool,
     #[serde(default)]
     export_options: ExportOptions,
+    #[serde(default)]
+    default_track_minimal_view: bool,
+    #[serde(default)]
+    track_minimal_views: Vec<bool>,
+    #[serde(default)]
+    track_syncs: Vec<bool>,
+    #[serde(default)]
+    track_heights: Vec<Option<f32>>,
+    #[serde(default = "default_settings_vzoom")]
+    vertical_zoom: f32,
+    #[serde(default = "default_settings_spp")]
+    samples_per_px: f64,
+    #[serde(default)]
+    window_pos: Option<[f32; 2]>,
+    #[serde(default)]
+    window_size: Option<[f32; 2]>,
+    #[serde(default)]
+    window_maximized: bool,
+}
+
+fn default_settings_vzoom() -> f32 {
+    1.0
+}
+
+fn default_settings_spp() -> f64 {
+    480.0
 }
 
 fn default_settings_sr() -> u32 {
@@ -5788,7 +5854,6 @@ fn detect_pending_recovery() -> Option<PendingRecoveryInfo> {
     let (project_name, snap_audio_cnt) =
         peek.unwrap_or_else(|| ("Untitled".to_string(), wav_count));
     Some(PendingRecoveryInfo {
-        has_project_snapshot,
         project_name,
         audio_clip_count: snap_audio_cnt.max(wav_count),
         live_take_count,
@@ -5981,5 +6046,50 @@ mod backup_tests {
         assert!((buf.right.as_ref().unwrap()[4] - (-0.1)).abs() < 1e-6);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_software_settings_full_roundtrip_minimal_view_and_window_geometry() {
+        let cfg = TinyDawSettings {
+            selected_output_dev: "Studio Out".to_string(),
+            selected_input_dev: "Studio In".to_string(),
+            input_monitor: true,
+            sample_rate: 48000,
+            audition_secs: 2.5,
+            micro_crossfade_ms: 12.0,
+            auto_overlap_xfade: true,
+            record_mode: RecordMode::Insert,
+            snap_enabled: true,
+            loop_enabled: true,
+            normalize_target_db: -3.0,
+            ui_scale: 1.25,
+            show_clip_list: false,
+            show_automation: true,
+            follow_playhead: false,
+            show_stereo_out: true,
+            stereo_out_minimized: true,
+            cliplist_backup_enabled: true,
+            export_options: ExportOptions::default(),
+            default_track_minimal_view: true,
+            track_minimal_views: vec![true, false, true],
+            track_syncs: vec![true, true, false],
+            track_heights: vec![Some(140.0), None, Some(180.0)],
+            vertical_zoom: 1.5,
+            samples_per_px: 320.0,
+            window_pos: Some([120.0, 80.0]),
+            window_size: Some([1680.0, 960.0]),
+            window_maximized: false,
+        };
+        let json = serde_json::to_string_pretty(&cfg).expect("serialize settings");
+        let parsed: TinyDawSettings = serde_json::from_str(&json).expect("deserialize settings");
+        assert!(parsed.default_track_minimal_view);
+        assert_eq!(parsed.track_minimal_views, vec![true, false, true]);
+        assert_eq!(parsed.track_syncs, vec![true, true, false]);
+        assert_eq!(parsed.track_heights, vec![Some(140.0), None, Some(180.0)]);
+        assert!((parsed.vertical_zoom - 1.5).abs() < 1e-5);
+        assert!((parsed.samples_per_px - 320.0).abs() < 1e-5);
+        assert_eq!(parsed.window_pos, Some([120.0, 80.0]));
+        assert_eq!(parsed.window_size, Some([1680.0, 960.0]));
+        assert!(!parsed.window_maximized);
     }
 }
