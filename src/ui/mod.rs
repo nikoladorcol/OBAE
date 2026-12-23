@@ -2987,7 +2987,7 @@ impl eframe::App for ObaeApp {
                         .inner_margin(egui::Margin::symmetric(6.0, 1.0))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("TinyDAW 1.0.1")
+                                RichText::new(concat!("TinyDAW ", env!("CARGO_PKG_VERSION")))
                                     .font(FontId::monospace(9.5))
                                     .color(Color32::from_rgb(155, 215, 255))
                                     .strong(),
