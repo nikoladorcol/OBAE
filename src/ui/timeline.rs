@@ -505,7 +505,7 @@ pub fn draw_timeline(
     } else {
         MINIMAP_HEIGHT
     };
-    let bottom_gap = if state.show_stereo_out { 8.0 } else { 2.0 };
+    let bottom_gap = if state.show_stereo_out { 4.0 } else { 0.0 };
     let tracks_viewport_h =
         (total_h - RULER_HEIGHT - MARKER_LANE_HEIGHT - bottom_bar_h - bottom_gap).max(160.0);
     let resolved_heights = state.resolve_track_heights(&project.tracks, tracks_viewport_h);
@@ -2532,29 +2532,72 @@ fn draw_track_header(
             });
         }
 
-        // Volume slider (-60 to +12 dB) — left double-click reliably resets to 0.0 dB!
+        // Volume slider (-60 to +12 dB) — high-contrast studio rail & handle; double-click resets to 0.0 dB!
         let tr = &mut project.tracks[t_idx];
         ui.horizontal(|ui| {
             let ptr_dbl = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
             let ptr_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
 
+            let lbl_col = if is_focused {
+                Color32::from_rgb(205, 222, 242)
+            } else {
+                Color32::from_rgb(155, 168, 188)
+            };
             let lbl_resp = ui
                 .add(
                     egui::Label::new(
                         RichText::new("VOL")
                             .font(FontId::monospace(9.0))
-                            .color(Color32::from_rgb(130, 140, 155)),
+                            .color(lbl_col)
+                            .strong(),
                     )
                     .sense(Sense::click()),
                 )
                 .on_hover_text("Double-click to reset volume to 0.0 dB");
+
             let sl = ui
-                .add(
-                    egui::Slider::new(&mut tr.volume_db, MIN_DB..=MAX_DB)
-                        .show_value(false)
-                        .step_by(0.5),
-                )
-                .on_hover_text("Track Volume (double-click to reset to 0.0 dB)");
+                .scope(|ui| {
+                    let vis = ui.visuals_mut();
+                    vis.widgets.inactive.bg_fill = Color32::from_rgb(9, 13, 19);
+                    vis.widgets.inactive.weak_bg_fill = Color32::from_rgb(9, 13, 19);
+                    vis.widgets.inactive.bg_stroke = Stroke::new(
+                        1.1_f32,
+                        if is_focused {
+                            Color32::from_rgb(112, 160, 212)
+                        } else {
+                            Color32::from_rgb(76, 94, 120)
+                        },
+                    );
+                    vis.widgets.inactive.fg_stroke = Stroke::new(
+                        1.6_f32,
+                        if is_focused {
+                            Color32::from_rgb(235, 246, 255)
+                        } else {
+                            Color32::from_rgb(198, 214, 232)
+                        },
+                    );
+                    vis.widgets.hovered.bg_fill = Color32::from_rgb(14, 20, 28);
+                    vis.widgets.hovered.bg_stroke =
+                        Stroke::new(1.3_f32, Color32::from_rgb(130, 210, 255));
+                    vis.widgets.hovered.fg_stroke = Stroke::new(1.8_f32, Color32::WHITE);
+                    vis.widgets.active.bg_fill = Color32::from_rgb(16, 24, 34);
+                    vis.widgets.active.bg_stroke =
+                        Stroke::new(1.4_f32, Color32::from_rgb(250, 215, 95));
+                    vis.widgets.active.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
+                    vis.selection.bg_fill = if is_focused {
+                        Color32::from_rgb(46, 152, 232)
+                    } else {
+                        Color32::from_rgb(38, 114, 174)
+                    };
+                    ui.add(
+                        egui::Slider::new(&mut tr.volume_db, MIN_DB..=MAX_DB)
+                            .show_value(false)
+                            .trailing_fill(true)
+                            .step_by(0.5),
+                    )
+                    .on_hover_text("Track Volume (double-click to reset to 0.0 dB)")
+                })
+                .inner;
             let vol_txt = if tr.volume_db <= MIN_DB + 0.5 {
                 "-∞".to_string()
             } else {
@@ -2565,7 +2608,11 @@ fn draw_track_header(
                     egui::Label::new(
                         RichText::new(vol_txt)
                             .font(FontId::monospace(9.5))
-                            .color(Color32::from_rgb(175, 190, 205)),
+                            .color(if is_focused {
+                                Color32::from_rgb(228, 238, 250)
+                            } else {
+                                Color32::from_rgb(182, 196, 212)
+                            }),
                     )
                     .sense(Sense::click()),
                 )
@@ -2591,23 +2638,77 @@ fn draw_track_header(
             let ptr_dbl = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
             let ptr_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
 
+            let pan_lbl_col = if is_focused {
+                Color32::from_rgb(205, 222, 242)
+            } else {
+                Color32::from_rgb(155, 168, 188)
+            };
             let pan_lbl = ui
                 .add(
                     egui::Label::new(
                         RichText::new("PAN")
                             .font(FontId::monospace(9.0))
-                            .color(Color32::from_rgb(130, 140, 155)),
+                            .color(pan_lbl_col)
+                            .strong(),
                     )
                     .sense(Sense::click()),
                 )
                 .on_hover_text("Double-click to reset Pan to Center (0)");
             let sl = ui
-                .add(
-                    egui::Slider::new(&mut tr.pan, -1.0..=1.0)
-                        .show_value(false)
-                        .step_by(0.05),
-                )
-                .on_hover_text("Track Pan L / R (double-click to reset to Center)");
+                .scope(|ui| {
+                    let vis = ui.visuals_mut();
+                    vis.widgets.inactive.bg_fill = Color32::from_rgb(9, 13, 19);
+                    vis.widgets.inactive.weak_bg_fill = Color32::from_rgb(9, 13, 19);
+                    vis.widgets.inactive.bg_stroke = Stroke::new(
+                        1.1_f32,
+                        if is_focused {
+                            Color32::from_rgb(112, 160, 212)
+                        } else {
+                            Color32::from_rgb(76, 94, 120)
+                        },
+                    );
+                    vis.widgets.inactive.fg_stroke = Stroke::new(
+                        1.6_f32,
+                        if is_focused {
+                            Color32::from_rgb(235, 246, 255)
+                        } else {
+                            Color32::from_rgb(198, 214, 232)
+                        },
+                    );
+                    vis.widgets.hovered.bg_fill = Color32::from_rgb(14, 20, 28);
+                    vis.widgets.hovered.bg_stroke =
+                        Stroke::new(1.3_f32, Color32::from_rgb(130, 210, 255));
+                    vis.widgets.hovered.fg_stroke = Stroke::new(1.8_f32, Color32::WHITE);
+                    vis.widgets.active.bg_fill = Color32::from_rgb(16, 24, 34);
+                    vis.widgets.active.bg_stroke =
+                        Stroke::new(1.4_f32, Color32::from_rgb(250, 215, 95));
+                    vis.widgets.active.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
+                    let r = ui
+                        .add(
+                            egui::Slider::new(&mut tr.pan, -1.0..=1.0)
+                                .show_value(false)
+                                .step_by(0.05),
+                        )
+                        .on_hover_text("Track Pan L / R (double-click to reset to Center)");
+                    // Crisp Center (0) detent tick right on the Pan rail
+                    let cx = r.rect.center().x;
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(cx, r.rect.top() + 2.0),
+                            Pos2::new(cx, r.rect.bottom() - 2.0),
+                        ],
+                        Stroke::new(
+                            1.0_f32,
+                            if is_focused {
+                                Color32::from_rgba_unmultiplied(150, 195, 240, 175)
+                            } else {
+                                Color32::from_rgba_unmultiplied(120, 145, 175, 130)
+                            },
+                        ),
+                    );
+                    r
+                })
+                .inner;
             let pan_pct = (tr.pan * 100.0).round() as i32;
             let pan_txt = if pan_pct.abs() < 2 {
                 "  C ".to_string()
@@ -2622,9 +2723,13 @@ fn draw_track_header(
                         RichText::new(pan_txt)
                             .font(FontId::monospace(9.5))
                             .color(if pan_pct.abs() < 2 {
-                                Color32::from_rgb(160, 175, 195)
+                                if is_focused {
+                                    Color32::from_rgb(210, 224, 240)
+                                } else {
+                                    Color32::from_rgb(168, 182, 200)
+                                }
                             } else {
-                                Color32::from_rgb(130, 215, 255)
+                                Color32::from_rgb(130, 220, 255)
                             }),
                     )
                     .sense(Sense::click()),

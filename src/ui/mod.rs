@@ -2425,6 +2425,7 @@ impl eframe::App for ObaeApp {
         // 2. Collect and execute 1-to-1 QEP keyboard shortcuts (paused while exit or crash-recovery modal is open)
         if !self.show_exit_confirm_dialog && self.pending_recovery.is_none() {
             for sc in collect_shortcuts(ctx) {
+                crate::crash_log::record_action(format!("Shortcut::{:?}", sc));
                 self.handle_shortcut(sc);
             }
         } else if self.show_exit_confirm_dialog && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2872,6 +2873,28 @@ impl eframe::App for ObaeApp {
                         self.show_shortcuts_dialog = true;
                         ui.close_menu();
                     }
+                    ui.separator();
+                    let log_cnt = crate::crash_log::count_crash_logs();
+                    let logs_lbl = if log_cnt > 0 {
+                        format!("Open Crash Logs Folder ({})", log_cnt)
+                    } else {
+                        "Open Crash Logs Folder".to_string()
+                    };
+                    if ui
+                        .button(logs_lbl)
+                        .on_hover_text("Open the folder where TinyDAW automatically saves crash reports & backtraces")
+                        .clicked()
+                    {
+                        match crate::crash_log::open_logs_folder() {
+                            Ok(dir) => {
+                                self.set_status(format!("Opened Crash Logs folder: {}", dir.display()));
+                            }
+                            Err(e) => {
+                                self.set_status(format!("Crash Logs folder error: {}", e));
+                            }
+                        }
+                        ui.close_menu();
+                    }
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2882,7 +2905,7 @@ impl eframe::App for ObaeApp {
                         .inner_margin(egui::Margin::symmetric(6.0, 1.0))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("TinyDAW 1.0")
+                                RichText::new("TinyDAW 1.0.1")
                                     .font(FontId::monospace(9.5))
                                     .color(Color32::from_rgb(155, 215, 255))
                                     .strong(),
@@ -3725,7 +3748,12 @@ impl eframe::App for ObaeApp {
             .frame(
                 egui::Frame::none()
                     .fill(Color32::from_rgb(8, 10, 13))
-                    .inner_margin(egui::Margin::same(4.0)),
+                    .inner_margin(egui::Margin {
+                        left: 4.0,
+                        right: 4.0,
+                        top: 4.0,
+                        bottom: 0.0,
+                    }),
             )
             .show(ctx, |ui| {
                 let live_recs: Vec<LiveRecPreview<'_>> = self
@@ -3772,6 +3800,9 @@ impl eframe::App for ObaeApp {
         }
 
         for act in timeline_actions {
+            if !matches!(act, TimelineAction::Seek(_) | TimelineAction::GraphChanged) {
+                crate::crash_log::record_action(format!("Timeline::{:?}", act));
+            }
             match act {
                 TimelineAction::Seek(s) => {
                     if !matches!(

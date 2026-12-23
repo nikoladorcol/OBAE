@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod crash_log;
 mod dsp;
 mod media;
 mod model;
@@ -19,6 +20,8 @@ fn load_app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    crash_log::install_panic_hook();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TinyDAW")
