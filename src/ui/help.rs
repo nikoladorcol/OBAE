@@ -821,6 +821,11 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 );
                                 guide_bullet(
                                     ui,
+                                    "Automatic Crash Recovery (Restore Project / Restore Audio):",
+                                    "TinyDAW periodically saves a background recovery snapshot and spools live recordings to disk. After any unexpected crash or force-quit, reopening TinyDAW automatically offers Restore Project (full timeline + unfinished takes), Restore Audio (rescues all audio clips into a fresh Clip List), or Discard.",
+                                );
+                                guide_bullet(
+                                    ui,
                                     "Unsaved Exit Prompt (S / D / C):",
                                     "When quitting with unsaved project changes, press S (Save), D (Don't Save), or C / Esc (Cancel) directly from the keyboard.",
                                 );

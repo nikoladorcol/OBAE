@@ -287,6 +287,12 @@ impl TimelineState {
         self.vertical_scroll_y = 0.0;
     }
 
+    /// Re-fit track heights and scroll down to the newly added bottom track so it is immediately visible.
+    pub fn focus_new_track_view(&mut self) {
+        self.track_heights.clear();
+        self.vertical_scroll_y = f32::MAX;
+    }
+
     /// Keep `selected_clip` and `selected_clips` synced with clips that still exist in `project`.
     pub fn sanitize_selected_clips(&mut self, project: &Project) {
         self.selected_clips.retain(|&(ti, cid)| {
@@ -1050,48 +1056,6 @@ pub fn draw_timeline(
                         });
                         state.dragging_clip_list_id = None;
                     }
-                } else {
-                    let bottom_strip_rect = Rect::from_min_size(
-                        Pos2::new(origin.x, minimap_rect.top()),
-                        Vec2::new(total_w, minimap_rect.height().max(24.0)),
-                    );
-                    if state.show_stereo_out && bottom_strip_rect.contains(ptr) {
-                        let drop_sample = if ptr.x >= wave_left {
-                            state.x_to_sample(ptr.x, wave_left)
-                        } else {
-                            0
-                        };
-                        let bp = ui.painter();
-                        bp.rect_filled(
-                            bottom_strip_rect,
-                            Rounding::same(2.0),
-                            Color32::from_rgba_unmultiplied(52, 211, 153, 55),
-                        );
-                        bp.rect_stroke(
-                            bottom_strip_rect,
-                            Rounding::same(2.0),
-                            Stroke::new(1.5_f32, Color32::from_rgb(80, 235, 170)),
-                        );
-                        bp.text(
-                            bottom_strip_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            format!(
-                                "+ Drop onto STEREO OUT to create New Track at {}",
-                                crate::model::format_timecode_full(drop_sample, project.sample_rate)
-                            ),
-                            FontId::monospace(11.0),
-                            Color32::WHITE,
-                        );
-                        if ui.input(|i| i.pointer.any_released()) {
-                            actions.push(TimelineAction::DropClipListItemNewTrack {
-                                clip_list_id,
-                                sample: drop_sample,
-                            });
-                            state.dragging_clip_list_id = None;
-                        }
-                    } else if ui.input(|i| i.pointer.any_released()) {
-                        state.dragging_clip_list_id = None;
-                    }
                 }
             }
         }
@@ -1120,6 +1084,91 @@ pub fn draw_timeline(
             is_playing_or_rec,
             live_recs,
         );
+    }
+
+    // Clip List drag-and-drop overlay onto STEREO OUT (painted AFTER STEREO OUT & Minimap so it is never covered!)
+    if let Some(clip_list_id) = state.dragging_clip_list_id {
+        if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
+            if !all_tracks_wave_rect.contains(ptr) {
+                let bottom_strip_rect = Rect::from_min_size(
+                    Pos2::new(origin.x, minimap_rect.top()),
+                    Vec2::new(total_w, minimap_rect.height().max(24.0)),
+                );
+                if state.show_stereo_out && bottom_strip_rect.contains(ptr) {
+                    let drop_sample = if ptr.x >= wave_left {
+                        state.x_to_sample(ptr.x, wave_left)
+                    } else {
+                        0
+                    };
+                    let marker_x = state
+                        .sample_to_x(drop_sample, wave_left)
+                        .clamp(wave_left, wave_left + wave_w);
+                    let bp = ui.painter();
+                    bp.rect_filled(
+                        bottom_strip_rect,
+                        Rounding::same(2.0),
+                        Color32::from_rgba_unmultiplied(52, 211, 153, 68),
+                    );
+                    if let Some(item) = project.clip_list.iter().find(|c| c.id == clip_list_id) {
+                        let clip_len = item.buffer.len();
+                        if clip_len > 0 {
+                            let end_x = state
+                                .sample_to_x(drop_sample + clip_len, wave_left)
+                                .clamp(marker_x + 4.0, wave_left + wave_w);
+                            let ghost_r = Rect::from_min_max(
+                                Pos2::new(marker_x, bottom_strip_rect.top() + 2.0),
+                                Pos2::new(end_x, bottom_strip_rect.bottom() - 2.0),
+                            );
+                            bp.rect_filled(
+                                ghost_r,
+                                Rounding::same(2.0),
+                                Color32::from_rgba_unmultiplied(80, 240, 175, 48),
+                            );
+                            bp.rect_stroke(
+                                ghost_r,
+                                Rounding::same(2.0),
+                                Stroke::new(
+                                    1.0_f32,
+                                    Color32::from_rgba_unmultiplied(150, 255, 210, 180),
+                                ),
+                            );
+                        }
+                    }
+                    bp.rect_stroke(
+                        bottom_strip_rect,
+                        Rounding::same(2.0),
+                        Stroke::new(1.8_f32, Color32::from_rgb(80, 240, 175)),
+                    );
+                    // Crisp vertical insertion marker matching OS Finder/Explorer drop onto STEREO OUT!
+                    bp.line_segment(
+                        [
+                            Pos2::new(marker_x, bottom_strip_rect.top()),
+                            Pos2::new(marker_x, bottom_strip_rect.bottom()),
+                        ],
+                        Stroke::new(2.4_f32, Color32::from_rgb(165, 255, 215)),
+                    );
+                    bp.text(
+                        bottom_strip_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!(
+                            "+ Drop on STEREO OUT → Create New Track at {}",
+                            crate::model::format_timecode_full(drop_sample, project.sample_rate)
+                        ),
+                        FontId::monospace(11.0),
+                        Color32::WHITE,
+                    );
+                    if ui.input(|i| i.pointer.any_released()) {
+                        actions.push(TimelineAction::DropClipListItemNewTrack {
+                            clip_list_id,
+                            sample: drop_sample,
+                        });
+                        state.dragging_clip_list_id = None;
+                    }
+                } else if ui.input(|i| i.pointer.any_released()) {
+                    state.dragging_clip_list_id = None;
+                }
+            }
+        }
     }
 
     // Live visual drop target when hovering OS audio files over tracks OR over STEREO OUT (= New Track!)

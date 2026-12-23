@@ -55,7 +55,8 @@
   - Background-threaded **Selection → Clip List (`F9`)**, **Multi-Track Sum → Clip List**, **Inverted Selection (`Shift+F9`)**, **Reverse Clip**, and **Make Mono** renders.
   - Export **WAV** (`16/24-bit PCM`, `32-bit float`, `44.1/48/96 kHz`), **MP3** (`128–320 kbps` CBR), plus **AIFF/M4A/CAF** on macOS — single clip or **Bulk Export** of multi-selected clips.
   - Optional **`File → Clip List Backup`** automatically saves compact 96 kbps MP3 safety backups in `BACKUP/<d-m-y>/` right next to TinyDAW.
-- **Portable Software Settings, Low-Vision UI Scale & Keyboard Exit Prompt:**
+- **Crash Recovery, Portable Software Settings, Low-Vision UI Scale & Keyboard Exit Prompt:**
+  - **Automatic Crash Recovery (`Restore Project` / `Restore Audio`):** Background zero-stutter autosave + incremental live-recording disk spooling automatically offer to restore your full project (including unfinished live takes) or rescue all audio clips into a fresh Clip List after any crash or force-quit.
   - **`File → Save Software Settings...` / `Load Software Settings...`** saves and restores all application preferences (audio devices, sample rate, audition/X-Fade, view toggles, UI scale, export options) as portable JSON without bundling projects or audio files.
   - One-click **`Aa`** UI Scale selector (`100%–150%`) for Low-Vision accessibility.
   - Confirmation modal on exit whenever a project has unsaved changes with underlined mnemonics & instant keyboard shortcuts: **`S`** (*Save*), **`D`** (*Don't Save*), **`C`** / `Esc` (*Cancel*).
@@ -70,7 +71,7 @@
 Pre-built binaries for **macOS (Apple Silicon)**, **Windows (64-bit portable `.exe`)**, and **Linux (`x86_64`)** are published on [**tinydaw.com**](https://tinydaw.com) and the [**GitHub Releases**](https://github.com/nikoladorcol/TinyDAW/releases) page.
 
 - **Windows:** Download `TinyDAW-*-Windows-x64.exe` and double-click — 100% portable, no installer or DLLs required.
-- **macOS:** Download and unzip `TinyDAW-*-macOS-AppleSilicon.zip`, drag `TinyDAW.app` to Applications. *(Since beta builds are ad-hoc signed, right-click → Open on first launch if macOS Gatekeeper asks.)*
+- **macOS:** Download and unzip `TinyDAW-*-macOS-AppleSilicon.zip`, drag `TinyDAW.app` to Applications. *(Ad-hoc signed — right-click → Open on first launch if macOS Gatekeeper asks.)*
 - **Linux:** Download and extract `TinyDAW-*-Linux-x86_64.tar.gz` and run `./tinydaw`.
 
 ---

@@ -1,5 +1,5 @@
 # TinyDAW
-## Complete User Guide (v1.0 Beta)
+## Complete User Guide (v1.0)
 
 ---
 
@@ -252,8 +252,9 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 
 ---
 
-## What's New in TinyDAW (Working Edition)
+## Highlights in TinyDAW v1.0
 
+- **Automatic Crash Recovery (`Restore Project` / `Restore Audio`):** TinyDAW periodically writes an atomic background recovery snapshot and incrementally spools active recordings to disk. After any unexpected crash or force-quit, reopening TinyDAW offers **`Restore Project`** (full timeline + unfinished takes), **`Restore Audio`** (rescues all audio clips into a fresh Clip List), or **`Discard`**.
 - **Clip-Based Processing (`FX` Button in Every Clip Header):** Click **`FX`** on any clip header (or right-click → **Clip FX...**) to apply independent **Pan**, **4-Band EQ**, **CMP (1:2.4)**, **DLY (Stereo Delay)**, and **RVB (Stereo Reverb)** to that individual clip (all effects start off; **right-click the `FX` badge** to toggle Clip FX ON/OFF without losing your settings). Active clips highlight their `FX` badge in amber-gold; Clip FX renders identically in real-time playback and offline exports and persists in `.tdaw` projects.
 - **Clip Reverse & Instant Left/Right Mono Override:** Right-click any clip → **Clip Actions** for **`Export Reversed to Clip List`** (`<name>_REV`), **`LEFT MONO Override (L → L+R)`**, or **`RIGHT MONO Override (R → L+R)`** (in-place dual-mono conversion, single Undo step).
 - **`Shift + Drag` Vertical Lock Across Tracks:** Hold **`Shift`** while dragging a clip (or Clip Group) to another track to lock its exact horizontal timeline timestamp (`delta_s = 0`).

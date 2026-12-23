@@ -25,7 +25,7 @@ use crate::ui::shortcuts::{collect_shortcuts, QepShortcut};
 use crate::ui::timeline::{draw_timeline, LiveRecPreview, TimelineAction, TimelineState};
 use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -64,6 +64,8 @@ struct ActiveTrackRec {
     input_sr: u32,
     raw_l: Vec<f32>,
     raw_r: Vec<f32>,
+    /// Number of samples already spooled to `recovery/live_takes/` for mid-recording crash rescue.
+    flushed_samples: usize,
 }
 
 struct ActiveRecording {
@@ -71,6 +73,26 @@ struct ActiveRecording {
     tracks: Vec<ActiveTrackRec>,
     punched_in: bool,
     start_sample: u64,
+    last_flush: Instant,
+}
+
+/// Summary of crash-recovery artifacts detected at startup after an unclean exit / crash.
+#[derive(Clone, Debug)]
+struct PendingRecoveryInfo {
+    has_project_snapshot: bool,
+    project_name: String,
+    audio_clip_count: usize,
+    live_take_count: usize,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct LiveTakeMeta {
+    track_idx: usize,
+    start_sample: u64,
+    input_sr: u32,
+    is_stereo: bool,
+    is_loopback: bool,
+    mode: RecordMode,
 }
 
 pub struct ObaeApp {
@@ -134,6 +156,13 @@ pub struct ObaeApp {
     allow_close_confirmed: bool,
     /// Accessibility / Low-Vision global UI scale factor (1.00 ..= 1.50), persisted across restarts.
     ui_scale: f32,
+    /// Crash recovery modal shown at startup when the previous session exited uncleanly.
+    pending_recovery: Option<PendingRecoveryInfo>,
+    /// Guards background recovery autosave thread so snapshots never overlap or stall the UI.
+    autosave_in_flight: Arc<AtomicBool>,
+    autosave_dirty_seq: u64,
+    last_autosaved_seq: u64,
+    last_autosave_instant: Instant,
 }
 
 impl ObaeApp {
@@ -167,6 +196,10 @@ impl ObaeApp {
         let input_devices = AudioEngine::list_input_devices();
         let selected_output_dev = engine.output_device_name.clone();
         let selected_input_dev = engine.input_device_name.clone();
+
+        // Detect crash / force-quit recovery data BEFORE creating the new session lock!
+        let pending_recovery = detect_pending_recovery();
+        write_session_lock();
 
         let status_message = if let Some(ref err) = engine.last_error {
             format!("Audio warning: {}", err)
@@ -219,11 +252,167 @@ impl ObaeApp {
             show_exit_confirm_dialog: false,
             allow_close_confirmed: false,
             ui_scale,
+            pending_recovery,
+            autosave_in_flight: Arc::new(AtomicBool::new(false)),
+            autosave_dirty_seq: 0,
+            last_autosaved_seq: 0,
+            last_autosave_instant: Instant::now(),
         }
     }
 
     fn sync_graph(&mut self) {
         self.engine.update_graph(&self.project);
+        self.autosave_dirty_seq = self.autosave_dirty_seq.wrapping_add(1);
+    }
+
+    /// Spawn a zero-stutter background autosave snapshot for Crash Recovery when project state changed.
+    fn maybe_trigger_recovery_autosave(&mut self, force_now: bool) {
+        if self.pending_recovery.is_some() {
+            return;
+        }
+        if self.autosave_dirty_seq == self.last_autosaved_seq {
+            return;
+        }
+        let has_content = self.project.modified
+            || !self.project.clip_list.is_empty()
+            || self.project.tracks.iter().any(|t| !t.clips.is_empty());
+        if !has_content {
+            self.last_autosaved_seq = self.autosave_dirty_seq;
+            return;
+        }
+        let min_interval = if force_now { 0.0 } else { 8.0 };
+        if self.last_autosave_instant.elapsed().as_secs_f32() < min_interval {
+            return;
+        }
+        if self.autosave_in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let snap = self.project.build_recovery_snapshot();
+        let flag = self.autosave_in_flight.clone();
+        let autosave_dir = recovery_autosave_dir();
+        self.last_autosaved_seq = self.autosave_dirty_seq;
+        self.last_autosave_instant = Instant::now();
+        std::thread::spawn(move || {
+            let _ = snap.write_to_dir(&autosave_dir);
+            flag.store(false, Ordering::Release);
+        });
+    }
+
+    fn restore_recovered_project(&mut self) {
+        self.stop_all();
+        let autosave_dir = recovery_autosave_dir();
+        let autosave_file = autosave_dir.join("autosave.tdaw");
+        let mut restored_proj = if autosave_file.is_file() {
+            match Project::load_project(&autosave_file) {
+                Ok(mut p) => {
+                    // Mark modified and clear file path so Cmd/Ctrl+S prompts where to save cleanly!
+                    p.project_dir = None;
+                    p.project_file = None;
+                    p.modified = true;
+                    p
+                }
+                Err(e) => {
+                    self.set_status(format!("Recovery project load warning: {}", e));
+                    Project::new(self.project.sample_rate)
+                }
+            }
+        } else {
+            Project::new(self.project.sample_rate)
+        };
+
+        let target_sr = restored_proj.sample_rate;
+        let rescued_live = load_rescued_live_takes(
+            &recovery_live_takes_dir(),
+            target_sr,
+            restored_proj.alloc_id(),
+        );
+        let live_cnt = rescued_live.len();
+        for (meta, buf) in rescued_live {
+            while restored_proj.tracks.len() <= meta.track_idx && restored_proj.tracks.len() < MAX_TRACKS {
+                restored_proj.add_track();
+            }
+            let t_idx = meta.track_idx.min(restored_proj.tracks.len().saturating_sub(1));
+            let name = buf.name.clone();
+            restored_proj.commit_recording(t_idx, meta.start_sample, buf.clone(), meta.mode);
+            restored_proj.add_to_clip_list(buf, Some(name), None);
+        }
+        restored_proj.modified = true;
+
+        self.project = restored_proj;
+        self.open_clip_fx = None;
+        self.open_eq_track = None;
+        self.open_comp_track = None;
+        self.open_slm_track = None;
+        self.open_lim_track = None;
+        self.open_rvb_track = None;
+        self.open_dly_track = None;
+        self.pending_recovery = None;
+        clear_recovery_data_only();
+        self.timeline.reset_track_heights();
+        self.sync_graph();
+        self.timeline.zoom_full_out(
+            self.project.total_length(),
+            self.timeline.last_tracks_rect.width().max(800.0),
+        );
+        self.maybe_trigger_recovery_autosave(true);
+        self.set_status(if live_cnt > 0 {
+            format!(
+                "Restored project '{}' + {} unfinished live recording take(s) — press Save (Cmd/Ctrl+S) to keep",
+                self.project.name, live_cnt
+            )
+        } else {
+            format!(
+                "Restored project '{}' from crash recovery — press Save (Cmd/Ctrl+S) to keep",
+                self.project.name
+            )
+        });
+    }
+
+    fn restore_recovered_audio_only(&mut self) {
+        self.stop_all();
+        let target_sr = self.project.sample_rate;
+        let start_id = self.project.alloc_id();
+        let mut rescued = Project::load_recovery_audio_buffers(
+            &recovery_autosave_dir(),
+            target_sr,
+            start_id,
+        );
+        let live_start_id = start_id + rescued.len() as u64 + 1;
+        let live_takes =
+            load_rescued_live_takes(&recovery_live_takes_dir(), target_sr, live_start_id);
+        for (_, buf) in live_takes {
+            let name = buf.name.clone();
+            rescued.push((name, buf));
+        }
+
+        let mut added = 0usize;
+        for (name, buf) in rescued {
+            let id = self.project.alloc_id();
+            let cloned_buf = Arc::new(AudioBuffer::new(
+                id,
+                name.clone(),
+                buf.sample_rate,
+                buf.left.clone(),
+                buf.right.clone(),
+            ));
+            self.project.add_to_clip_list(cloned_buf, Some(name), None);
+            added += 1;
+        }
+        self.project.modified = added > 0;
+        self.pending_recovery = None;
+        clear_recovery_data_only();
+        self.sync_graph();
+        self.maybe_trigger_recovery_autosave(true);
+        self.set_status(format!(
+            "Restored {} audio clip(s) into Clip List from crash recovery",
+            added
+        ));
+    }
+
+    fn discard_recovery(&mut self) {
+        self.pending_recovery = None;
+        clear_recovery_data_only();
+        self.set_status("Crash recovery data discarded — started fresh project");
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
@@ -572,15 +761,18 @@ impl ObaeApp {
                     input_sr: tr_sr,
                     raw_l: Vec::with_capacity(tr_sr as usize * 30),
                     raw_r: Vec::with_capacity(tr_sr as usize * 30),
+                    flushed_samples: 0,
                 }
             })
             .collect();
 
+        clear_live_takes_dir();
         self.active_rec = Some(ActiveRecording {
             mode,
             tracks,
             punched_in: immediate,
             start_sample: punch_in_marker.unwrap_or(from),
+            last_flush: Instant::now(),
         });
 
         self.engine.send(TransportCommand::StartRecord {
@@ -664,6 +856,7 @@ impl ObaeApp {
         }
 
         if committed.is_empty() {
+            clear_live_takes_dir();
             self.set_status("Recording stopped (no audio captured)");
             return;
         }
@@ -671,7 +864,10 @@ impl ObaeApp {
         let count = committed.len();
         self.project.commit_multi_recording(&committed, rec.mode);
         self.project.playhead = rec.start_sample + max_len;
+        clear_live_takes_dir();
         self.sync_graph();
+        // Immediately capture a background crash-recovery snapshot of the freshly recorded take(s)!
+        self.maybe_trigger_recovery_autosave(true);
         self.set_status(format!(
             "Recorded {} track(s) ({}) in {:?} mode",
             count,
@@ -699,6 +895,7 @@ impl ObaeApp {
             }
         }
         if count > 0 {
+            self.autosave_dirty_seq = self.autosave_dirty_seq.wrapping_add(1);
             self.set_status(format!(
                 "Imported {} file(s) to Clip List ({} Hz)",
                 count, self.project.sample_rate
@@ -2062,6 +2259,18 @@ impl eframe::App for ObaeApp {
         storage.set_string("obae_ui_scale", format!("{:.2}", self.ui_scale));
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Wait briefly if a background autosave snapshot is wrapping up, then clear crash-recovery lock & cache
+        // so normal exits NEVER show the Crash Recovery prompt on next launch!
+        let wait_start = Instant::now();
+        while self.autosave_in_flight.load(Ordering::Acquire)
+            && wait_start.elapsed().as_millis() < 400
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        clear_recovery_artifacts();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if (ctx.zoom_factor() - self.ui_scale).abs() > 0.005 {
             ctx.set_zoom_factor(self.ui_scale);
@@ -2112,7 +2321,18 @@ impl eframe::App for ObaeApp {
                     self.engine
                         .drain_recorded_track(tr.track_idx, &mut tr.raw_l, &mut tr.raw_r);
                 }
+                // Incrementally spool live recorded PCM to `recovery/live_takes/` every ~2.5s
+                // so even a crash mid-recording preserves the audio!
+                if rec.last_flush.elapsed().as_secs_f32() >= 2.5 {
+                    flush_active_recording_to_disk(rec);
+                    rec.last_flush = Instant::now();
+                }
             }
+        }
+
+        // Periodic zero-stutter background Crash Recovery autosave (skipped while actively dragging)
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.maybe_trigger_recovery_autosave(false);
         }
 
         // Poll active background render/export job (keeps UI 100% responsive on long audio files!)
@@ -2126,6 +2346,7 @@ impl eframe::App for ObaeApp {
                     if !buffer.is_empty() {
                         self.backup_cliplist_buffer_if_enabled(buffer.clone());
                         self.project.add_to_clip_list(buffer, Some(name), None);
+                        self.autosave_dirty_seq = self.autosave_dirty_seq.wrapping_add(1);
                     }
                     self.bg_job = None;
                     self.set_status(status_msg);
@@ -2201,12 +2422,12 @@ impl eframe::App for ObaeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
 
-        // 2. Collect and execute 1-to-1 QEP keyboard shortcuts (paused while exit confirmation modal is open)
-        if !self.show_exit_confirm_dialog {
+        // 2. Collect and execute 1-to-1 QEP keyboard shortcuts (paused while exit or crash-recovery modal is open)
+        if !self.show_exit_confirm_dialog && self.pending_recovery.is_none() {
             for sc in collect_shortcuts(ctx) {
                 self.handle_shortcut(sc);
             }
-        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        } else if self.show_exit_confirm_dialog && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_exit_confirm_dialog = false;
         }
 
@@ -2421,7 +2642,7 @@ impl eframe::App for ObaeApp {
                         .clicked()
                     {
                         if self.project.add_track() {
-                            self.timeline.reset_track_heights();
+                            self.timeline.focus_new_track_view();
                             self.sync_graph();
                             self.set_status(format!(
                                 "Added Track {} ({}/{})",
@@ -2661,7 +2882,7 @@ impl eframe::App for ObaeApp {
                         .inner_margin(egui::Margin::symmetric(6.0, 1.0))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("TinyDAW 1.0 BETA")
+                                RichText::new("TinyDAW 1.0")
                                     .font(FontId::monospace(9.5))
                                     .color(Color32::from_rgb(155, 215, 255))
                                     .strong(),
@@ -3037,7 +3258,7 @@ impl eframe::App for ObaeApp {
                                 .clicked()
                             {
                                 if self.project.add_track() {
-                                    self.timeline.reset_track_heights();
+                                    self.timeline.focus_new_track_view();
                                     self.sync_graph();
                                     self.set_status(format!(
                                         "Added Track {} ({}/{})",
@@ -3572,7 +3793,7 @@ impl eframe::App for ObaeApp {
                 }
                 TimelineAction::AddTrack => {
                     if self.project.add_track() {
-                        self.timeline.reset_track_heights();
+                        self.timeline.focus_new_track_view();
                         self.sync_graph();
                         self.set_status(format!(
                             "Added Track {} ({}/{})",
@@ -4014,7 +4235,7 @@ impl eframe::App for ObaeApp {
                             self.project.select_only_track(new_t);
                             self.project
                                 .insert_buffer_on_track(new_t, sample, it.buffer, it.name.clone());
-                            self.timeline.reset_track_heights();
+                            self.timeline.focus_new_track_view();
                             self.sync_graph();
                             self.set_status(format!(
                                 "Created Track {} & dropped '{}' at {}",
@@ -4039,7 +4260,7 @@ impl eframe::App for ObaeApp {
                     if self.project.add_track() {
                         let new_t = self.project.track_count() - 1;
                         self.project.select_only_track(new_t);
-                        self.timeline.reset_track_heights();
+                        self.timeline.focus_new_track_view();
                         self.import_files_onto_track(paths, new_t, sample);
                     } else {
                         self.set_status(format!("Maximum {} tracks reached", MAX_TRACKS));
@@ -4787,6 +5008,181 @@ impl ObaeApp {
                 self.show_exit_confirm_dialog = false;
             }
         }
+
+        // Crash Recovery Modal (shown on startup after an unexpected exit / force-quit / crash)
+        if let Some(rec_info) = self.pending_recovery.clone() {
+            let screen_rect = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("tinydaw_crash_recovery_backdrop"))
+                .order(egui::Order::Middle)
+                .fixed_pos(screen_rect.min)
+                .show(ctx, |ui| {
+                    let _ = ui.allocate_response(screen_rect.size(), egui::Sense::click());
+                    ui.painter().rect_filled(
+                        screen_rect,
+                        Rounding::ZERO,
+                        Color32::from_rgba_unmultiplied(6, 9, 14, 175),
+                    );
+                });
+
+            let mut do_restore_project = false;
+            let mut do_restore_audio = false;
+            let mut do_discard = false;
+
+            let (k_p, k_a, k_d) = ctx.input(|i| {
+                let no_mod = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
+                (
+                    no_mod && (i.key_pressed(egui::Key::P) || i.key_pressed(egui::Key::R)),
+                    no_mod && i.key_pressed(egui::Key::A),
+                    (no_mod && i.key_pressed(egui::Key::D)) || i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if k_p && (rec_info.has_project_snapshot || rec_info.live_take_count > 0) {
+                do_restore_project = true;
+            } else if k_a {
+                do_restore_audio = true;
+            } else if k_d {
+                do_discard = true;
+            }
+
+            let make_mnemonic = |lead: &str, key_ch: &str, rest: &str, col: Color32| {
+                let mut job = egui::text::LayoutJob::default();
+                if !lead.is_empty() {
+                    job.append(
+                        lead,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: FontId::proportional(13.0),
+                            color: col,
+                            ..Default::default()
+                        },
+                    );
+                }
+                job.append(
+                    key_ch,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: FontId::proportional(13.0),
+                        color: col,
+                        underline: Stroke::new(1.3_f32, col),
+                        ..Default::default()
+                    },
+                );
+                job.append(
+                    rest,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: FontId::proportional(13.0),
+                        color: col,
+                        ..Default::default()
+                    },
+                );
+                job
+            };
+
+            egui::Window::new("TinyDAW — Crash Recovery")
+                .order(egui::Order::Foreground)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(450.0)
+                .show(ctx, |ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("TinyDAW closed unexpectedly during your last session.")
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::from_rgb(255, 215, 110)),
+                    );
+                    ui.add_space(6.0);
+                    let mut details = format!(
+                        "Autosaved project: \"{}\" ({} audio asset(s))",
+                        rec_info.project_name, rec_info.audio_clip_count
+                    );
+                    if rec_info.live_take_count > 0 {
+                        details.push_str(&format!(
+                            "\nUnfinished live recording take(s) rescued: {}",
+                            rec_info.live_take_count
+                        ));
+                    }
+                    ui.label(
+                        RichText::new(details)
+                            .size(12.0)
+                            .color(Color32::from_rgb(210, 222, 238)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Choose 'Restore Project' to reopen your full timeline, or 'Restore Audio' to rescue all audio clips into a fresh Clip List.",
+                        )
+                        .size(11.5)
+                        .color(Color32::from_rgb(168, 182, 202)),
+                    );
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                rec_info.has_project_snapshot || rec_info.live_take_count > 0,
+                                egui::Button::new(make_mnemonic(
+                                    "Restore ",
+                                    "P",
+                                    "roject",
+                                    Color32::WHITE,
+                                ))
+                                .fill(Color32::from_rgb(35, 128, 76)),
+                            )
+                            .on_hover_text(
+                                "Reopen full project timeline, tracks, Clip FX, automation & rescued recordings (Shortcut: P or R)",
+                            )
+                            .clicked()
+                        {
+                            do_restore_project = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(make_mnemonic(
+                                    "Restore ",
+                                    "A",
+                                    "udio",
+                                    Color32::WHITE,
+                                ))
+                                .fill(Color32::from_rgb(32, 102, 165)),
+                            )
+                            .on_hover_text(
+                                "Start a clean project and import all rescued audio files into the Clip List (Shortcut: A)",
+                            )
+                            .clicked()
+                        {
+                            do_restore_audio = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(make_mnemonic(
+                                    "",
+                                    "D",
+                                    "iscard",
+                                    Color32::WHITE,
+                                ))
+                                .fill(Color32::from_rgb(138, 48, 48)),
+                            )
+                            .on_hover_text("Delete recovery snapshot and start fresh (Shortcut: D or Esc)")
+                            .clicked()
+                        {
+                            do_discard = true;
+                        }
+                    });
+                    ui.add_space(2.0);
+                });
+
+            if do_restore_project {
+                self.restore_recovered_project();
+            } else if do_restore_audio {
+                self.restore_recovered_audio_only();
+            } else if do_discard {
+                self.discard_recovery();
+            }
+        }
     }
 }
 
@@ -5229,6 +5625,270 @@ fn route_macos_quit_menu_to_window_close() {
     }
 }
 
+// -----------------------------------------------------------------------------
+// Crash Recovery Helpers (Session Lock, Background Autosave, Live Recording Spool)
+// -----------------------------------------------------------------------------
+
+fn recovery_root_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("TinyDAW")
+                .join("recovery");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local).join("TinyDAW").join("recovery");
+        }
+        if let Ok(roaming) = std::env::var("APPDATA") {
+            return PathBuf::from(roaming).join("TinyDAW").join("recovery");
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("tinydaw").join("recovery");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("tinydaw")
+                .join("recovery");
+        }
+    }
+    std::env::temp_dir().join("TinyDAW_recovery")
+}
+
+fn recovery_lock_path() -> PathBuf {
+    recovery_root_dir().join("session.lock")
+}
+
+fn recovery_autosave_dir() -> PathBuf {
+    recovery_root_dir().join("autosave")
+}
+
+fn recovery_live_takes_dir() -> PathBuf {
+    recovery_root_dir().join("live_takes")
+}
+
+fn write_session_lock() {
+    let root = recovery_root_dir();
+    let _ = std::fs::create_dir_all(&root);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = std::fs::write(
+        recovery_lock_path(),
+        format!("pid={}\nts={}\n", std::process::id(), stamp),
+    );
+}
+
+fn clear_live_takes_dir() {
+    let _ = std::fs::remove_dir_all(recovery_live_takes_dir());
+}
+
+fn clear_recovery_data_only() {
+    let _ = std::fs::remove_dir_all(recovery_autosave_dir());
+    let _ = std::fs::remove_dir_all(recovery_live_takes_dir());
+}
+
+fn clear_recovery_artifacts() {
+    let _ = std::fs::remove_file(recovery_lock_path());
+    clear_recovery_data_only();
+}
+
+fn count_live_takes_in_dir(dir: &std::path::Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("json"))
+                .unwrap_or(false)
+                && p.with_extension("l.f32")
+                    .metadata()
+                    .map(|m| m.len() >= 4)
+                    .unwrap_or(false)
+        })
+        .count()
+}
+
+fn detect_pending_recovery() -> Option<PendingRecoveryInfo> {
+    if !recovery_lock_path().is_file() {
+        return None;
+    }
+    let autosave_dir = recovery_autosave_dir();
+    let live_dir = recovery_live_takes_dir();
+    let peek = Project::peek_recovery_info(&autosave_dir);
+    let live_take_count = count_live_takes_in_dir(&live_dir);
+
+    let wav_count = std::fs::read_dir(autosave_dir.join("media"))
+        .ok()
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .map(|x| x.eq_ignore_ascii_case("wav"))
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+
+    let has_project_snapshot = peek.is_some();
+    if !has_project_snapshot && wav_count == 0 && live_take_count == 0 {
+        return None;
+    }
+
+    let (project_name, snap_audio_cnt) =
+        peek.unwrap_or_else(|| ("Untitled".to_string(), wav_count));
+    Some(PendingRecoveryInfo {
+        has_project_snapshot,
+        project_name,
+        audio_clip_count: snap_audio_cnt.max(wav_count),
+        live_take_count,
+    })
+}
+
+fn append_f32_slice(path: &std::path::Path, samples: &[f32]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    for &s in samples {
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    file.write_all(&bytes)
+}
+
+fn read_f32_file(path: &std::path::Path) -> Option<Vec<f32>> {
+    let bytes = std::fs::read(path).ok()?;
+    let n = bytes.len() / 4;
+    if n == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n);
+    for chunk in bytes[..n * 4].chunks_exact(4) {
+        out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Some(out)
+}
+
+fn flush_active_recording_to_dir(rec: &mut ActiveRecording, dir: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dir);
+    for tr in &mut rec.tracks {
+        let total = tr.raw_l.len();
+        if total <= tr.flushed_samples {
+            continue;
+        }
+        let l_path = dir.join(format!("take_t{}.l.f32", tr.track_idx));
+        let _ = append_f32_slice(&l_path, &tr.raw_l[tr.flushed_samples..total]);
+        if tr.is_stereo && tr.raw_r.len() >= total {
+            let r_path = dir.join(format!("take_t{}.r.f32", tr.track_idx));
+            let _ = append_f32_slice(&r_path, &tr.raw_r[tr.flushed_samples..total]);
+        }
+        let meta = LiveTakeMeta {
+            track_idx: tr.track_idx,
+            start_sample: rec.start_sample,
+            input_sr: tr.input_sr,
+            is_stereo: tr.is_stereo,
+            is_loopback: tr.is_loopback,
+            mode: rec.mode,
+        };
+        if let Ok(json) = serde_json::to_string(&meta) {
+            let meta_path = dir.join(format!("take_t{}.json", tr.track_idx));
+            let _ = std::fs::write(meta_path, json);
+        }
+        tr.flushed_samples = total;
+    }
+}
+
+fn flush_active_recording_to_disk(rec: &mut ActiveRecording) {
+    flush_active_recording_to_dir(rec, &recovery_live_takes_dir());
+}
+
+fn load_rescued_live_takes(
+    dir: &std::path::Path,
+    target_sr: u32,
+    start_id: u64,
+) -> Vec<(LiveTakeMeta, Arc<AudioBuffer>)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut meta_paths: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("json"))
+                .unwrap_or(false)
+        })
+        .collect();
+    meta_paths.sort();
+
+    let mut out = Vec::new();
+    let mut next_id = start_id;
+    for mp in meta_paths {
+        let Ok(text) = std::fs::read_to_string(&mp) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<LiveTakeMeta>(&text) else {
+            continue;
+        };
+        let Some(raw_l) = read_f32_file(&mp.with_extension("l.f32")) else {
+            continue;
+        };
+        let raw_r = if meta.is_stereo {
+            read_f32_file(&mp.with_extension("r.f32")).map(|mut r| {
+                r.resize(raw_l.len(), 0.0);
+                r
+            })
+        } else {
+            None
+        };
+        let (final_l, final_r) = if meta.input_sr != target_sr && meta.input_sr > 0 {
+            match media::resample_audio(raw_l.clone(), raw_r.clone(), meta.input_sr, target_sr) {
+                Ok((rl, rr)) => (rl, rr),
+                Err(_) => (raw_l, raw_r),
+            }
+        } else {
+            (raw_l, raw_r)
+        };
+        if final_l.is_empty() {
+            continue;
+        }
+        let ch_tag = if meta.is_loopback {
+            "LB"
+        } else if final_r.is_some() {
+            "ST"
+        } else {
+            "MO"
+        };
+        let name = format!("Recovered Rec T{} ({})", meta.track_idx + 1, ch_tag);
+        let buf = Arc::new(AudioBuffer::new(next_id, name, target_sr, final_l, final_r));
+        next_id += 1;
+        out.push((meta, buf));
+    }
+    out
+}
+
 #[cfg(test)]
 mod backup_tests {
     use super::*;
@@ -5250,5 +5910,45 @@ mod backup_tests {
         assert!(f1.ends_with(".mp3"));
         assert!(f2.ends_with(".mp3"));
         assert_ne!(f1, f2);
+    }
+
+    #[test]
+    fn test_live_recording_crash_spool_and_rescue() {
+        let tmp = std::env::temp_dir().join("tinydaw_live_take_rescue_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let mut rec = ActiveRecording {
+            mode: RecordMode::Overwrite,
+            tracks: vec![ActiveTrackRec {
+                track_idx: 1,
+                is_stereo: true,
+                is_loopback: true,
+                input_sr: 48000,
+                raw_l: vec![0.25, 0.5, -0.5],
+                raw_r: vec![-0.25, -0.5, 0.5],
+                flushed_samples: 0,
+            }],
+            punched_in: true,
+            start_sample: 9600,
+            last_flush: Instant::now(),
+        };
+        // Flush first chunk, then append second chunk and flush again (incremental append!)
+        flush_active_recording_to_dir(&mut rec, &tmp);
+        rec.tracks[0].raw_l.extend_from_slice(&[0.75, -0.75]);
+        rec.tracks[0].raw_r.extend_from_slice(&[0.1, -0.1]);
+        flush_active_recording_to_dir(&mut rec, &tmp);
+        assert_eq!(rec.tracks[0].flushed_samples, 5);
+        assert_eq!(count_live_takes_in_dir(&tmp), 1);
+
+        let rescued = load_rescued_live_takes(&tmp, 48000, 100);
+        assert_eq!(rescued.len(), 1);
+        let (meta, buf) = &rescued[0];
+        assert_eq!(meta.track_idx, 1);
+        assert_eq!(meta.start_sample, 9600);
+        assert_eq!(buf.len(), 5);
+        assert!((buf.left[3] - 0.75).abs() < 1e-6);
+        assert!((buf.right.as_ref().unwrap()[4] - (-0.1)).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

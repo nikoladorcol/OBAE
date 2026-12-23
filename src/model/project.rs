@@ -408,6 +408,7 @@ impl Project {
         self.push_undo();
         let idx = self.tracks.len();
         self.tracks.push(Track::new(idx));
+        self.select_only_track(idx);
         true
     }
 
@@ -3289,6 +3290,193 @@ impl Project {
         Ok(proj_file)
     }
 
+    /// Build a lightweight, thread-safe crash-recovery snapshot (only clones metadata + `Arc<AudioBuffer>` handles).
+    /// Actual WAV + atomic JSON disk I/O runs off the UI thread via `RecoverySnapshot::write_to_dir`.
+    pub fn build_recovery_snapshot(&self) -> RecoverySnapshot {
+        let mut unique_buffers: Vec<(String, Arc<AudioBuffer>)> = Vec::new();
+        let mut seen_ids: HashMap<u64, String> = HashMap::new();
+
+        let mut register_buf = |buf: &Arc<AudioBuffer>| -> String {
+            if let Some(existing) = seen_ids.get(&buf.id) {
+                return existing.clone();
+            }
+            let filename = format!("audio_{}.wav", buf.id);
+            seen_ids.insert(buf.id, filename.clone());
+            unique_buffers.push((filename.clone(), buf.clone()));
+            filename
+        };
+
+        let mut s_tracks = Vec::with_capacity(self.tracks.len());
+        for t in &self.tracks {
+            let mut s_clips = Vec::with_capacity(t.clips.len());
+            for c in &t.clips {
+                let file = register_buf(&c.source);
+                s_clips.push(SerClip {
+                    id: c.id,
+                    name: c.name.clone(),
+                    buffer_id: c.source.id,
+                    audio_file: file,
+                    timeline_start: c.timeline_start,
+                    source_offset: c.source_offset,
+                    length: c.length,
+                    gain_linear: c.gain_linear,
+                    fade_in_samples: c.fade_in_samples,
+                    fade_out_samples: c.fade_out_samples,
+                    fade_in_curve: c.fade_in_curve,
+                    fade_out_curve: c.fade_out_curve,
+                    auto_fade_in: c.auto_fade_in,
+                    auto_fade_out: c.auto_fade_out,
+                    group_id: c.group_id,
+                    muted: c.muted,
+                    fx: c.fx,
+                });
+            }
+            s_tracks.push(SerTrack {
+                name: t.name.clone(),
+                clips: s_clips,
+                automation: t.automation.clone(),
+                volume_db: t.volume_db,
+                pan: t.pan,
+                mute: t.mute,
+                solo: t.solo,
+                arm: t.arm,
+                sync: t.sync,
+                input_channel: t.input_channel,
+                input_stereo: t.input_stereo,
+                input_loopback: t.input_loopback,
+                eq: t.eq,
+                comp: t.comp,
+                slm: t.slm,
+                limiter: t.limiter,
+                reverb: t.reverb,
+                delay: t.delay,
+                minimal_view: t.minimal_view,
+            });
+        }
+
+        let mut s_clip_list = Vec::with_capacity(self.clip_list.len());
+        for item in &self.clip_list {
+            let file = register_buf(&item.buffer);
+            s_clip_list.push(SerClipListItem {
+                id: item.id,
+                name: item.name.clone(),
+                buffer_id: item.buffer.id,
+                audio_file: file,
+            });
+        }
+
+        let doc = SerProject {
+            name: self.name.clone(),
+            sample_rate: self.sample_rate,
+            tracks: s_tracks,
+            markers: self.markers.clone(),
+            clip_list: s_clip_list,
+            playhead: self.playhead,
+            sel_start: self.sel_start,
+            sel_end: self.sel_end,
+            audition_secs: self.audition_secs,
+            micro_crossfade_ms: self.micro_crossfade_ms,
+            auto_overlap_xfade: self.auto_overlap_xfade,
+            record_mode: self.record_mode,
+            master: self.master,
+        };
+
+        RecoverySnapshot {
+            doc,
+            buffers: unique_buffers,
+        }
+    }
+
+    /// Inspect a recovery autosave directory and extract all recoverable audio files
+    /// as `(display_name, AudioBuffer)` pairs for the "Restore Audio to Clip List" option.
+    pub fn load_recovery_audio_buffers(
+        autosave_dir: &Path,
+        target_sr: u32,
+        alloc_start_id: u64,
+    ) -> Vec<(String, Arc<AudioBuffer>)> {
+        let mut results: Vec<(String, Arc<AudioBuffer>)> = Vec::new();
+        let mut next_id = alloc_start_id;
+        let media_dir = autosave_dir.join("media");
+        let json_path = autosave_dir.join("autosave.tdaw");
+
+        // Map `audio_<id>.wav` -> friendly clip/item name from `autosave.tdaw` if readable
+        let mut friendly_names: HashMap<String, String> = HashMap::new();
+        if let Ok(text) = fs::read_to_string(&json_path) {
+            if let Ok(doc) = serde_json::from_str::<SerProject>(&text) {
+                for tr in &doc.tracks {
+                    for c in &tr.clips {
+                        friendly_names
+                            .entry(c.audio_file.clone())
+                            .or_insert_with(|| c.name.clone());
+                    }
+                }
+                for it in &doc.clip_list {
+                    friendly_names
+                        .entry(it.audio_file.clone())
+                        .or_insert_with(|| it.name.clone());
+                }
+            }
+        }
+
+        if let Ok(rd) = fs::read_dir(&media_dir) {
+            let mut wav_paths: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|x| x.to_str())
+                            .map(|x| x.eq_ignore_ascii_case("wav"))
+                            .unwrap_or(false)
+                })
+                .collect();
+            wav_paths.sort();
+
+            for path in wav_paths {
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Recovered")
+                    .to_string();
+                let label = friendly_names.get(&fname).cloned().unwrap_or_else(|| {
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Recovered")
+                        .to_string()
+                });
+                if let Ok(mut buf) = media::load_audio_file(&path, next_id, target_sr) {
+                    if !buf.is_empty() {
+                        buf.name = label.clone();
+                        results.push((label, Arc::new(buf)));
+                        next_id += 1;
+                    }
+                }
+            }
+        }
+        results
+    }
+
+    /// Quick metadata peek for displaying the Crash Recovery modal without loading audio waveforms yet.
+    pub fn peek_recovery_info(autosave_dir: &Path) -> Option<(String, usize)> {
+        let json_path = autosave_dir.join("autosave.tdaw");
+        let text = fs::read_to_string(&json_path).ok()?;
+        let doc: SerProject = serde_json::from_str(&text).ok()?;
+        let mut unique_files: Vec<String> = Vec::new();
+        for tr in &doc.tracks {
+            for c in &tr.clips {
+                if !unique_files.contains(&c.audio_file) {
+                    unique_files.push(c.audio_file.clone());
+                }
+            }
+        }
+        for it in &doc.clip_list {
+            if !unique_files.contains(&it.audio_file) {
+                unique_files.push(it.audio_file.clone());
+            }
+        }
+        Some((doc.name, unique_files.len()))
+    }
+
     /// Load a project from either a `.tdaw` / `.obae` (or legacy `project.json`) file OR a project folder.
     pub fn load_project(path: &Path) -> Result<Self, String> {
         let (proj_dir, json_path) = if path.is_file() {
@@ -3530,6 +3718,44 @@ struct SerClipListItem {
     name: String,
     buffer_id: u64,
     audio_file: String,
+}
+
+/// Thread-safe, atomic crash-recovery snapshot payload written off the UI thread.
+pub struct RecoverySnapshot {
+    doc: SerProject,
+    buffers: Vec<(String, Arc<AudioBuffer>)>,
+}
+
+impl RecoverySnapshot {
+    /// Persist missing WAV assets (skipping already-saved buffers for <1ms incremental autosaves!)
+    /// and atomically update `autosave.tdaw` via write-temp + rename so a crash mid-write never corrupts it.
+    pub fn write_to_dir(&self, autosave_dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(autosave_dir)
+            .map_err(|e| format!("Cannot create recovery dir: {}", e))?;
+        let media_dir = autosave_dir.join("media");
+        fs::create_dir_all(&media_dir)
+            .map_err(|e| format!("Cannot create recovery media dir: {}", e))?;
+
+        for (filename, buf) in &self.buffers {
+            let wav_path = media_dir.join(filename);
+            if !wav_path.exists() {
+                let tmp_wav = media_dir.join(format!("{}.tmp", filename));
+                media::export_wav(&tmp_wav, buf, 24)?;
+                fs::rename(&tmp_wav, &wav_path)
+                    .map_err(|e| format!("Cannot finalize recovery wav: {}", e))?;
+            }
+        }
+
+        let json = serde_json::to_string(&self.doc)
+            .map_err(|e| format!("Recovery serialize error: {}", e))?;
+        let tmp_json = autosave_dir.join("autosave.tdaw.tmp");
+        let final_json = autosave_dir.join("autosave.tdaw");
+        fs::write(&tmp_json, json)
+            .map_err(|e| format!("Cannot write recovery snapshot: {}", e))?;
+        fs::rename(&tmp_json, &final_json)
+            .map_err(|e| format!("Cannot commit recovery snapshot: {}", e))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -4605,5 +4831,47 @@ mod tests {
             assert!((c.source.left[0] - (-0.9)).abs() < 1e-5);
             assert!((c.source.right.as_ref().unwrap()[0] - (-0.9)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn test_crash_recovery_snapshot_and_audio_extraction() {
+        let sr = 48000;
+        let mut proj = Project::new(sr);
+        proj.name = "LiveBroadcast".to_string();
+        let tone1 = make_tone(101, sr, 0.25, 0.6);
+        let tone2 = make_tone(102, sr, 0.15, 0.4);
+        proj.insert_buffer_on_track(0, 4800, tone1, "HostMic".into());
+        proj.tracks[0].clips[0].fx.pan = 0.5;
+        proj.add_to_clip_list(tone2, Some("Jingle".into()), None);
+
+        let tmp = std::env::temp_dir().join("tinydaw_crash_recovery_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 1. Write atomic recovery snapshot twice (second write skips existing WAVs cleanly)
+        let snap = proj.build_recovery_snapshot();
+        snap.write_to_dir(&tmp).expect("write recovery snapshot #1");
+        snap.write_to_dir(&tmp).expect("write recovery snapshot #2");
+
+        // 2. Peek info matches
+        let (peek_name, peek_cnt) = Project::peek_recovery_info(&tmp).expect("peek recovery");
+        assert_eq!(peek_name, "LiveBroadcast");
+        assert_eq!(peek_cnt, 2);
+
+        // 3. Restore Project reloads full tracks, clips, Clip FX, and Clip List
+        let restored = Project::load_project(&tmp.join("autosave.tdaw")).expect("restore project");
+        assert_eq!(restored.name, "LiveBroadcast");
+        assert_eq!(restored.tracks[0].clips.len(), 1);
+        assert!((restored.tracks[0].clips[0].fx.pan - 0.5).abs() < 1e-5);
+        assert_eq!(restored.clip_list.len(), 1);
+        assert_eq!(restored.clip_list[0].name, "Jingle");
+
+        // 4. Restore Audio rescues all WAV assets with original clip names
+        let rescued = Project::load_recovery_audio_buffers(&tmp, sr, 500);
+        assert_eq!(rescued.len(), 2);
+        let names: Vec<&str> = rescued.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"HostMic"));
+        assert!(names.contains(&"Jingle"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

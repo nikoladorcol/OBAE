@@ -47,8 +47,9 @@
     .then((releases) => {
       if (!Array.isArray(releases) || releases.length === 0) return;
 
-      // Pick newest non-draft release that has assets (falls back to newest release)
+      // Prefer newest non-prerelease (final) release with assets, falling back to newest non-draft release
       const rel =
+        releases.find((r) => !r.draft && !r.prerelease && Array.isArray(r.assets) && r.assets.length > 0) ||
         releases.find((r) => !r.draft && Array.isArray(r.assets) && r.assets.length > 0) ||
         releases.find((r) => !r.draft) ||
         releases[0];
@@ -107,7 +108,7 @@
       }
 
       if (macAsset && dlMacMeta) {
-        dlMacMeta.textContent = `${macAsset.name} • Ad-hoc signed beta (right-click → Open on first launch if Gatekeeper asks).`;
+        dlMacMeta.textContent = `${macAsset.name} • Ad-hoc signed (right-click → Open on first launch if Gatekeeper asks).`;
       }
       if (winAsset && dlWinMeta) {
         dlWinMeta.textContent = `${winAsset.name} • Zero DLLs or installation required — double-click and run.`;
