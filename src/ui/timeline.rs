@@ -199,6 +199,7 @@ enum DragMode {
 pub struct LiveRecPreview<'a> {
     pub track_idx: usize,
     pub start_sample: u64,
+    pub input_sr: u32,
     pub samples: &'a [f32],
 }
 
@@ -771,6 +772,7 @@ pub fn draw_timeline(
             LiveRecPreview {
                 track_idx: r.track_idx,
                 start_sample: r.start_sample,
+                input_sr: r.input_sr,
                 samples: r.samples,
             }
         });
@@ -3213,10 +3215,13 @@ fn draw_track_canvas(
         })
         .collect();
 
-    // Live Recording Waveform Overlay (real-time incoming audio!)
+    // Live Recording Waveform Overlay (real-time incoming audio, scaled cleanly by input_sr!)
     if let Some(rec) = live_rec {
         if !rec.samples.is_empty() {
-            let rec_end = rec.start_sample + rec.samples.len() as u64;
+            let proj_sr_f = project.sample_rate.max(1) as f64;
+            let in_sr_f = rec.input_sr.max(1) as f64;
+            let proj_len = ((rec.samples.len() as f64) * proj_sr_f / in_sr_f).round() as u64;
+            let rec_end = rec.start_sample + proj_len;
             let rx0 = state.sample_to_x(rec.start_sample, rect.left()).max(rect.left());
             let rx1 = state.sample_to_x(rec_end, rect.left()).min(rect.right());
             if rx1 > rx0 {
@@ -3226,12 +3231,15 @@ fn draw_track_canvas(
                     Color32::from_rgba_unmultiplied(210, 40, 40, 45),
                 );
                 let stroke = Stroke::new(1.0_f32, Color32::from_rgb(255, 225, 225));
+                let scale_in = in_sr_f / proj_sr_f;
                 for px_i in (rx0.floor() as i32)..=(rx1.ceil() as i32) {
                     let px_f = px_i as f32;
                     let tl0 = state.x_to_sample(px_f, rect.left());
                     let tl1 = state.x_to_sample(px_f + 1.0, rect.left()).max(tl0 + 1);
-                    let i0 = tl0.saturating_sub(rec.start_sample) as usize;
-                    let i1 = tl1.saturating_sub(rec.start_sample).min(rec.samples.len() as u64) as usize;
+                    let i0 = ((tl0.saturating_sub(rec.start_sample) as f64) * scale_in).floor() as usize;
+                    let i1 = (((tl1.saturating_sub(rec.start_sample) as f64) * scale_in).ceil() as usize)
+                        .max(i0 + 1)
+                        .min(rec.samples.len());
                     if i1 <= i0 || i0 >= rec.samples.len() {
                         continue;
                     }
@@ -5835,7 +5843,10 @@ fn draw_project_minimap(
         // Live red recording region on minimap so you can always see active recording while browsing the past!
         if let Some(rec) = live_recs.iter().find(|r| r.track_idx == ti) {
             if !rec.samples.is_empty() {
-                let r_end = rec.start_sample + rec.samples.len() as u64;
+                let proj_len = ((rec.samples.len() as f64) * (project.sample_rate.max(1) as f64)
+                    / (rec.input_sr.max(1) as f64))
+                    .round() as u64;
+                let r_end = rec.start_sample + proj_len;
                 let rx0 = (rect.left() + (rec.start_sample as f64 / total) as f32 * map_w)
                     .clamp(rect.left(), rect.right());
                 let rx1 = (rect.left() + (r_end as f64 / total) as f32 * map_w)

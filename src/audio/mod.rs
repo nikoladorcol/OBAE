@@ -368,6 +368,7 @@ pub struct SharedAudioState {
     pub input_sample_rate: AtomicU32,
     pub loopback_sample_rate: AtomicU32,
     pub output_sample_rate: AtomicU32,
+    pub project_sample_rate: AtomicU32,
     /// Actual hardware channel count of the active input audio interface.
     pub input_channel_count: AtomicU32,
     /// Per-track arm state & input routing (up to MAX_TRACKS = 6, read lock-free in RT input/loopback callbacks).
@@ -404,6 +405,7 @@ impl SharedAudioState {
             input_sample_rate: AtomicU32::new(48000),
             loopback_sample_rate: AtomicU32::new(48000),
             output_sample_rate: AtomicU32::new(48000),
+            project_sample_rate: AtomicU32::new(48000),
             input_channel_count: AtomicU32::new(2),
             track_armed: std::array::from_fn(|_| AtomicBool::new(false)),
             track_input_channel: std::array::from_fn(|i| AtomicU32::new(i as u32)),
@@ -546,6 +548,17 @@ impl SharedAudioState {
     pub fn get_playhead(&self) -> u64 {
         self.playhead_samples.load(Ordering::Relaxed)
     }
+
+    /// Exact expected recorded frame count for a track at `track_sr`, derived directly from the
+    /// master Playhead clock (`playhead_samples - record_start_sample`) so multi-source tracks
+    /// (hardware mic + system loopback) never drift ahead of or behind the Playhead.
+    pub fn expected_rec_frames(&self, track_sr: u32) -> u64 {
+        let ph = self.playhead_samples.load(Ordering::Relaxed);
+        let st = self.record_start_sample.load(Ordering::Relaxed);
+        let proj_sr = self.project_sample_rate.load(Ordering::Relaxed).max(1) as f64;
+        let elapsed_proj = ph.saturating_sub(st) as f64;
+        ((elapsed_proj * track_sr.max(1) as f64) / proj_sr).round() as u64
+    }
 }
 
 enum RtMode {
@@ -645,8 +658,12 @@ impl AudioEngine {
         preferred_output: Option<&str>,
         preferred_input: Option<&str>,
     ) -> Self {
+        let init_proj_sr = initial_graph.sample_rate.max(1);
         let graph = Arc::new(ArcSwap::from_pointee(initial_graph));
         let shared = Arc::new(SharedAudioState::new());
+        shared
+            .project_sample_rate
+            .store(init_proj_sr, Ordering::Relaxed);
         let (cmd_tx, cmd_rx) = RingBuffer::<TransportCommand>::new(128);
 
         let mut rec_txs_v: Vec<Mutex<Producer<(f32, f32)>>> = Vec::with_capacity(MAX_TRACKS);
@@ -863,6 +880,9 @@ impl AudioEngine {
     }
 
     pub fn update_graph(&mut self, project: &Project) {
+        self.shared
+            .project_sample_rate
+            .store(project.sample_rate.max(1), Ordering::Relaxed);
         self.graph.store(Arc::new(PlaybackGraph::from_project(project)));
         self.shared.sync_track_routing(project);
         self.ensure_capture_streams_state();

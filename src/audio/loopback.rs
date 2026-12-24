@@ -476,10 +476,9 @@ mod platform {
 
             let mut stereo_buf: Vec<(f32, f32)> = Vec::with_capacity(4096);
             let mut silence_buf: Vec<(f32, f32)> = Vec::with_capacity(4096);
-            let mut rec_start: Option<std::time::Instant> = None;
+            let mut rec_active_prev = false;
             let mut rec_pushed: u64 = 0;
-            let sr_f = fmt.sample_rate.max(1) as f64;
-            let gap_tol = (fmt.sample_rate as u64 / 20).max(256); // 50 ms jitter tolerance
+            let gap_tol = (fmt.sample_rate as u64 * 60 / 1000).max(256); // 60 ms jitter tolerance
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let _ = WaitForSingleObject(sample_event, 15);
@@ -489,10 +488,10 @@ mod platform {
 
                 let rec_now = shared.recording_active.load(Ordering::Relaxed);
                 if !rec_now {
-                    rec_start = None;
+                    rec_active_prev = false;
                     rec_pushed = 0;
-                } else if rec_start.is_none() {
-                    rec_start = Some(std::time::Instant::now());
+                } else if !rec_active_prev {
+                    rec_active_prev = true;
                     rec_pushed = 0;
                 }
 
@@ -589,9 +588,9 @@ mod platform {
                     let _ = capture.ReleaseBuffer(num_frames);
 
                     // If WASAPI was silent/stalled before this packet arrived while recording,
-                    // pad the exact elapsed silence first so audio lands right at the Playhead!
-                    if let Some(t0) = rec_start {
-                        let expected = (t0.elapsed().as_secs_f64() * sr_f).round() as u64;
+                    // pad the exact elapsed silence directly against the master Playhead clock!
+                    if rec_active_prev {
+                        let expected = shared.expected_rec_frames(fmt.sample_rate);
                         let target_before = expected.saturating_sub(nf as u64);
                         if target_before > rec_pushed + gap_tol {
                             let pad = (target_before - rec_pushed)
@@ -604,25 +603,22 @@ mod platform {
                     }
 
                     push_loopback_stereo_frames(&shared, &rec_txs, &stereo_buf);
-                    if rec_start.is_some() {
+                    if rec_active_prev {
                         rec_pushed += nf as u64;
                     }
                 }
 
                 // While recording with NO system audio playing, Windows WASAPI stops firing
-                // sample_event — synthesize exact real-time silence frames so the red waveform
-                // and Playhead march together 1:1 from the very first millisecond!
-                if !got_packet {
-                    if let Some(t0) = rec_start {
-                        let expected = (t0.elapsed().as_secs_f64() * sr_f).round() as u64;
-                        if expected > rec_pushed {
-                            let need = (expected - rec_pushed)
-                                .min((fmt.sample_rate as u64 / 5).max(512)) as usize;
-                            silence_buf.clear();
-                            silence_buf.resize(need, (0.0, 0.0));
-                            push_loopback_stereo_frames(&shared, &rec_txs, &silence_buf);
-                            rec_pushed += need as u64;
-                        }
+                // sample_event — synthesize exact silence locked 1:1 to the master Playhead!
+                if !got_packet && rec_active_prev {
+                    let expected = shared.expected_rec_frames(fmt.sample_rate);
+                    if expected > rec_pushed {
+                        let need = (expected - rec_pushed)
+                            .min((fmt.sample_rate as u64 / 5).max(512)) as usize;
+                        silence_buf.clear();
+                        silence_buf.resize(need, (0.0, 0.0));
+                        push_loopback_stereo_frames(&shared, &rec_txs, &silence_buf);
+                        rec_pushed += need as u64;
                     }
                 }
             }
@@ -819,10 +815,10 @@ mod platform {
         base: Instant,
         /// Nanoseconds since `base` when `tap_io_proc` last ran (0 = not yet).
         last_io_ns: AtomicU64,
-        /// Nanoseconds since `base` when current recording started (0 = not recording).
-        rec_start_ns: AtomicU64,
         /// Frames pushed during current recording take (by io_proc or silence pumper).
         rec_pushed: AtomicU64,
+        /// Serializes silence-pumper vs tap_io_proc pushes so they never race or double-push.
+        push_lock: parking_lot::Mutex<()>,
         stop: AtomicBool,
     }
 
@@ -836,6 +832,7 @@ mod platform {
         shared: Arc<SharedAudioState>,
         rec_txs: RecTxArray,
         sync: Arc<TapSync>,
+        sample_rate: u32,
         non_interleaved: bool,
     }
 
@@ -899,19 +896,23 @@ mod platform {
 
         if !stereo.is_empty() {
             let rec_on = ctx.shared.recording_active.load(Ordering::Relaxed);
-            if rec_on {
-                let _ = ctx.sync.rec_start_ns.compare_exchange(
-                    0,
-                    now_ns,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                );
-            } else {
-                ctx.sync.rec_start_ns.store(0, Ordering::Relaxed);
+            if !rec_on {
                 ctx.sync.rec_pushed.store(0, Ordering::Relaxed);
-            }
-            push_loopback_stereo_frames(&ctx.shared, &ctx.rec_txs, &stereo);
-            if rec_on {
+                push_loopback_stereo_frames(&ctx.shared, &ctx.rec_txs, &stereo);
+            } else {
+                // Serialize against silence pumper (uncontended whenever tap is active!)
+                let _guard = ctx.sync.push_lock.try_lock();
+                let expected = ctx.shared.expected_rec_frames(ctx.sample_rate);
+                let pushed = ctx.sync.rec_pushed.load(Ordering::Relaxed);
+                let gap_tol = (ctx.sample_rate as u64 * 60 / 1000).max(256);
+                let target_before = expected.saturating_sub(stereo.len() as u64);
+                if target_before > pushed + gap_tol {
+                    let pad = (target_before - pushed).min(ctx.sample_rate as u64 * 2) as usize;
+                    let pad_buf = vec![(0.0_f32, 0.0_f32); pad];
+                    push_loopback_stereo_frames(&ctx.shared, &ctx.rec_txs, &pad_buf);
+                    ctx.sync.rec_pushed.fetch_add(pad as u64, Ordering::Relaxed);
+                }
+                push_loopback_stereo_frames(&ctx.shared, &ctx.rec_txs, &stereo);
                 ctx.sync
                     .rec_pushed
                     .fetch_add(stereo.len() as u64, Ordering::Relaxed);
@@ -1176,8 +1177,8 @@ mod platform {
                 let sync = Arc::new(TapSync {
                     base: Instant::now(),
                     last_io_ns: AtomicU64::new(0),
-                    rec_start_ns: AtomicU64::new(0),
                     rec_pushed: AtomicU64::new(0),
+                    push_lock: parking_lot::Mutex::new(()),
                     stop: AtomicBool::new(false),
                 });
 
@@ -1185,6 +1186,7 @@ mod platform {
                     shared: shared.clone(),
                     rec_txs: rec_txs.clone(),
                     sync: sync.clone(),
+                    sample_rate: sr,
                     non_interleaved,
                 });
                 let ctx_ptr = Box::into_raw(ctx);
@@ -1214,7 +1216,7 @@ mod platform {
 
                 // Background silence-clock sync thread: while recording with NO other Mac app
                 // producing audio yet, CoreAudio Process Tap waits idle — this thread keeps
-                // exact silence frames marching 1:1 with Playhead until real audio begins!
+                // exact silence frames locked 1:1 to the master Playhead (never running ahead!).
                 let sync_bg = sync.clone();
                 let shared_bg = shared;
                 let rec_txs_bg = rec_txs;
@@ -1222,33 +1224,29 @@ mod platform {
                     .name("tinydaw-macos-loopback-sync".to_string())
                     .spawn(move || {
                         let mut silence_buf: Vec<(f32, f32)> = Vec::with_capacity(2048);
-                        let sr_f = sr.max(1) as f64;
                         while !sync_bg.stop.load(Ordering::Relaxed) {
-                            std::thread::sleep(Duration::from_millis(15));
+                            std::thread::sleep(Duration::from_millis(20));
                             if sync_bg.stop.load(Ordering::Relaxed) {
                                 break;
                             }
                             if !shared_bg.recording_active.load(Ordering::Relaxed) {
-                                sync_bg.rec_start_ns.store(0, Ordering::Relaxed);
                                 sync_bg.rec_pushed.store(0, Ordering::Relaxed);
                                 continue;
                             }
                             let now_ns = sync_bg.now_ns();
-                            let start_ns = match sync_bg.rec_start_ns.compare_exchange(
-                                0,
-                                now_ns,
-                                Ordering::Relaxed,
-                                Ordering::Relaxed,
-                            ) {
-                                Ok(_) => now_ns,
-                                Err(prev) => prev,
-                            };
                             let last_io = sync_bg.last_io_ns.load(Ordering::Relaxed);
-                            // Only synthesize silence when CoreAudio tap hasn't delivered for >35ms
-                            if last_io == 0 || now_ns.saturating_sub(last_io) > 35_000_000 {
-                                let elapsed_secs =
-                                    now_ns.saturating_sub(start_ns) as f64 * 1e-9;
-                                let expected = (elapsed_secs * sr_f).round() as u64;
+                            // Only synthesize silence when CoreAudio tap hasn't delivered for >60ms
+                            if last_io == 0 || now_ns.saturating_sub(last_io) > 60_000_000 {
+                                let _guard = sync_bg.push_lock.lock();
+                                // Re-verify after acquiring lock so we never double-push with tap_io_proc
+                                let now2 = sync_bg.now_ns();
+                                let last2 = sync_bg.last_io_ns.load(Ordering::Relaxed);
+                                if !shared_bg.recording_active.load(Ordering::Relaxed)
+                                    || (last2 != 0 && now2.saturating_sub(last2) <= 60_000_000)
+                                {
+                                    continue;
+                                }
+                                let expected = shared_bg.expected_rec_frames(sr);
                                 let pushed = sync_bg.rec_pushed.load(Ordering::Relaxed);
                                 if expected > pushed {
                                     let need = (expected - pushed)

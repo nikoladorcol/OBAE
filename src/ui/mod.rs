@@ -2402,6 +2402,16 @@ impl eframe::App for ObaeApp {
                 for tr in &mut rec.tracks {
                     self.engine
                         .drain_recorded_track(tr.track_idx, &mut tr.raw_l, &mut tr.raw_r);
+                    // Keep every recording track (hardware mic + loopback) tightly synchronized to
+                    // the master Playhead even when macOS/VoIP briefly stalls or reconfigures a stream!
+                    let expected = self.engine.shared.expected_rec_frames(tr.input_sr) as usize;
+                    sync_recording_track_to_playhead(
+                        &mut tr.raw_l,
+                        &mut tr.raw_r,
+                        expected,
+                        tr.input_sr,
+                        tr.flushed_samples,
+                    );
                 }
                 // Incrementally spool live recorded PCM to `recovery/live_takes/` every ~2.5s
                 // so even a crash mid-recording preserves the audio!
@@ -3848,6 +3858,7 @@ impl eframe::App for ObaeApp {
                             .map(|tr| LiveRecPreview {
                                 track_idx: tr.track_idx,
                                 start_sample: r.start_sample,
+                                input_sr: tr.input_sr,
                                 samples: &tr.raw_l,
                             })
                             .collect()
@@ -5985,6 +5996,56 @@ fn load_rescued_live_takes(
     out
 }
 
+/// Keep every live recording track (hardware mic, interface channels, and system loopback)
+/// tightly synchronized to the master Playhead clock so multiple tracks never drift apart
+/// even when macOS/VoIP briefly pauses or reconfigures one audio stream mid-recording:
+/// - Normal audio buffer jitter (< 90 ms) is never touched (zero clicks or gaps).
+/// - If a stream falls behind the Playhead by > 90 ms (e.g. CoreAudio mic stall when a call
+///   connects), pads the exact missing gap with silence up to `expected - 15 ms`.
+/// - If a stream runs ahead of the Playhead by > 90 ms (e.g. output clock hiccup while a
+///   secondary clock kept pushing), trims ONLY trailing near-silence frames (peak < 0.002)
+///   down to `expected`, never chopping real speech and never trimming below `min_len`.
+fn sync_recording_track_to_playhead(
+    raw_l: &mut Vec<f32>,
+    raw_r: &mut Vec<f32>,
+    expected_samples: usize,
+    track_sr: u32,
+    min_len: usize,
+) {
+    let sr = track_sr.max(1) as usize;
+    let tol = ((sr * 90) / 1000).max(512);
+    let margin = ((sr * 15) / 1000).max(128);
+    let len = raw_l.len();
+
+    if len + tol < expected_samples {
+        let target = expected_samples.saturating_sub(margin);
+        if target > len {
+            let pad = target - len;
+            raw_l.resize(len + pad, 0.0);
+            raw_r.resize(raw_r.len().max(len) + pad, 0.0);
+        }
+    } else if len > expected_samples + tol {
+        let floor_len = expected_samples.max(min_len);
+        if len > floor_len {
+            let mut keep = len;
+            while keep > floor_len {
+                let sl = raw_l[keep - 1].abs();
+                let sr_v = raw_r.get(keep - 1).copied().unwrap_or(0.0).abs();
+                if sl.max(sr_v) >= 0.002 {
+                    break;
+                }
+                keep -= 1;
+            }
+            if keep < len {
+                raw_l.truncate(keep);
+                if raw_r.len() > keep {
+                    raw_r.truncate(keep);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod backup_tests {
     use super::*;
@@ -6091,5 +6152,39 @@ mod backup_tests {
         assert_eq!(parsed.window_pos, Some([120.0, 80.0]));
         assert_eq!(parsed.window_size, Some([1680.0, 960.0]));
         assert!(!parsed.window_maximized);
+    }
+
+    #[test]
+    fn test_multi_track_recording_playhead_sync_pads_lag_and_trims_silent_lead() {
+        let sr = 48_000_u32;
+
+        // 1) Normal jitter (< 90 ms) is untouched
+        let mut l = vec![0.25_f32; 46_000];
+        let mut r = vec![0.25_f32; 46_000];
+        sync_recording_track_to_playhead(&mut l, &mut r, 48_000, sr, 0);
+        assert_eq!(l.len(), 46_000);
+
+        // 2) Stream stall (> 90 ms lag, e.g. 350 ms mic freeze on FaceTime/WhatsApp connect)
+        //    is padded with silence right up to expected - 15 ms
+        let mut l2 = vec![0.25_f32; 31_200]; // 650 ms captured
+        let mut r2 = vec![0.25_f32; 31_200];
+        sync_recording_track_to_playhead(&mut l2, &mut r2, 48_000, sr, 0); // 1000 ms playhead
+        assert_eq!(l2.len(), 48_000 - 720);
+        assert_eq!(r2.len(), 48_000 - 720);
+        assert_eq!(l2[31_200], 0.0);
+
+        // 3) Silent lead (> 90 ms ahead) trims trailing silence cleanly back to expected
+        let mut l3 = vec![0.5_f32; 45_000];
+        l3.resize(60_000, 0.0); // 15_000 trailing silent frames ahead of playhead
+        let mut r3 = l3.clone();
+        sync_recording_track_to_playhead(&mut l3, &mut r3, 48_000, sr, 46_000);
+        assert_eq!(l3.len(), 48_000);
+        assert_eq!(r3.len(), 48_000);
+
+        // 4) Active speech ahead of playhead is NEVER chopped
+        let mut l4 = vec![0.5_f32; 60_000];
+        let mut r4 = vec![0.5_f32; 60_000];
+        sync_recording_track_to_playhead(&mut l4, &mut r4, 48_000, sr, 0);
+        assert_eq!(l4.len(), 60_000);
     }
 }
