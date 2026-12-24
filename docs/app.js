@@ -36,10 +36,8 @@
   const dlWinMeta = document.getElementById("dl-win-meta");
   const dlLinuxMeta = document.getElementById("dl-linux-meta");
 
-  if (heroLbl) {
-    if (os === "mac") heroLbl.textContent = "Download for macOS";
-    else if (os === "win") heroLbl.textContent = "Download for Windows";
-    else if (os === "linux") heroLbl.textContent = "Download for Linux";
+  if (heroBtn) {
+    heroBtn.href = "#download";
   }
 
   fetch(API_URL, { headers: { Accept: "application/vnd.github+json" } })
@@ -79,27 +77,11 @@
       }
 
       if (heroBtn && heroLbl) {
-        if (os === "mac" && macAsset) {
-          heroBtn.href = macAsset.browser_download_url;
-          heroLbl.textContent = `Download for macOS (${tag})`;
-          if (heroMeta) {
-            heroMeta.textContent = `${macAsset.name} • ${formatMB(macAsset.size)} • Also available for Windows & Linux`;
-          }
-        } else if (os === "win" && winAsset) {
-          heroBtn.href = winAsset.browser_download_url;
-          heroLbl.textContent = `Download for Windows (${tag})`;
-          if (heroMeta) {
-            heroMeta.textContent = `${winAsset.name} • ${formatMB(winAsset.size)} • Also available for macOS & Linux`;
-          }
-        } else if (os === "linux" && linuxAsset) {
-          heroBtn.href = linuxAsset.browser_download_url;
-          heroLbl.textContent = `Download for Linux (${tag})`;
-          if (heroMeta) {
-            heroMeta.textContent = `${linuxAsset.name} • ${formatMB(linuxAsset.size)} • Also available for macOS & Windows`;
-          }
-        } else {
-          heroBtn.href = rel.html_url || RELEASES_URL;
-          if (tag) heroLbl.textContent = `Download TinyDAW ${tag}`;
+        heroBtn.href = "#download";
+        heroLbl.textContent = tag ? `Download TinyDAW (${tag})` : "Download TinyDAW";
+        if (heroMeta) {
+          heroMeta.textContent =
+            "macOS (Apple Silicon) • Windows 64-bit Portable .exe • Linux x86_64";
         }
       }
 
