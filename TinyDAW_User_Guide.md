@@ -107,7 +107,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 
 ### Clips, Slicing, Moving, Duplicating & Clip Groups
 - **Clip Trim / Shrink-Resize (Bottom Corners):** Every clip displays cyan corner trim handles at its **bottom-left** and **bottom-right** corners. Drag them horizontally to non-destructively trim/shrink or re-expand the clip's start and end edges.
-- **Mute Clip (`Option+M` macOS / `Alt+M` Windows):** Toggle non-destructive mute on the selected clip (or entire Clip Group / clip under Playhead), also available via right-click on any clip.
+- **Mute Clip (`Cmd+M` macOS / `Ctrl+M` Windows):** Toggle non-destructive mute on the selected clip (or entire Clip Group / clip under Playhead), also available via right-click on any clip.
 - **Ghost Clip Drop Preview:** Dragging any clip from the Clip List onto a track displays a transparent full-length ghost clip preview (with waveform silhouette and exact duration) showing where it will land.
 - **Split Clip at Playhead (`S`):** Press **`S`** (or right-click → `Split Clip at Playhead (S)`) to cleanly split the clip under the Playhead on all selected tracks (and synchronized Clip Group members) in a single Undo step.
 - **Instant Slice-on-Click / Slice-and-Drag:** If you have an active selection (`S`–`E`) inside a clip, clicking or dragging the clip's top header bar inside the selection instantly splits the clip into `Left | Selected | Right` in a single Undo step — and you can keep dragging smoothly across any number of tracks while holding the mouse button!
@@ -229,7 +229,7 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Move Clip / Shift Whole Track | `⇧+Drag` / `⌘+⇧+Drag` | `Shift+Drag` / `Ctrl+Shift+Drag` |
 | Duplicate Clip (or Group) & Drag | `⌥+Drag` | `Alt+Drag` |
 | Multi-Select Clips for Clip Group | `⌥+Click` | `Alt+Click` |
-| Mute / Unmute Clip (or Clip Group) | `⌥M` | `Alt+M` |
+| Mute / Unmute Clip (or Clip Group) | `Cmd+M` | `Ctrl+M` |
 | Reset Automation Dot to `0.0 dB` | `⌃+Click` on dot | `Ctrl+Click` on dot |
 | Delete Automation Dot | Double-Click / `⌥+Click` | Double-Click / `Alt+Click` |
 | Reset Track Vol / Pan / Stereo Out | Double-Click `VOL`/`PAN`/`OUT` | Double-Click `VOL`/`PAN`/`OUT` |
@@ -243,7 +243,7 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Horizontal Zoom Coarse / Fine | `↑`/`↓` / `⇧↑`/`⇧↓` | `↑`/`↓` / `Shift+↑`/`↓` |
 | Toggle Waveform Zoom `1×` ↔ `2×` | `X` | `X` |
 | Focus Track `1–6` / Sync All or `1–6` | `⌥1`..`6` / `⇧0`..`6` | `Alt+1`..`6` / `Shift+0`..`6` |
-| Snap On/Off / Mute Focused Track | `F8` (or `⌘K`) / `⌘M` | `F8` (or `Ctrl+K`) / `Ctrl+M` |
+| Snap On/Off / Mute / Solo Focused Track | `F8` (or `Cmd+K`) / `Opt+M` / `Opt+S` | `F8` (or `Ctrl+K`) / `Alt+M` / `Alt+S` |
 | Copy Selection / Inverted → Clip List | `F9` (`⇧⌘C`) / `⇧F9` (`⌥⌘C`) | `F9` (`Shift+Ctrl+C`) / `Shift+F9` (`Alt+Ctrl+C`) |
 | Open to Clip List / Export from Clip List | `F11` (`⌘I`) / `F12` (`⇧⌘E`) | `F11` (`Ctrl+I`) / `F12` (`Shift+Ctrl+E`) |
 | Rename Clip / Clip List Preview Play-Stop | `F2` / `⌥Space` | `F2` / `Alt+Space` (or `Ctrl+Space`) |

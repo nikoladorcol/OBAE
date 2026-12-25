@@ -3,6 +3,7 @@ use crate::model::project::{MonoSource, Project};
 use crate::model::{
     db_to_linear, eval_fade_curve, format_timecode_parts, AudioBuffer, MAX_DB, MAX_TRACKS, MIN_DB,
 };
+use crate::ui::{KEY_DEL, MOD_ALT, MOD_PRIMARY};
 use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Ui, Vec2};
 use std::sync::Arc;
 
@@ -122,6 +123,12 @@ pub enum TimelineAction {
         paths: Vec<std::path::PathBuf>,
         sample: u64,
     },
+    AutoPointsCopied(usize),
+    AutoPointsPasted {
+        track_idx: usize,
+        count: usize,
+        sample: u64,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -235,6 +242,8 @@ pub struct TimelineState {
     rename_track_just_opened: bool,
     /// Selected automation points on a single track: (track_idx, Vec<point_idx>) via Cmd/Ctrl+Drag marquee.
     pub selected_auto_points: Option<(usize, Vec<usize>)>,
+    /// Copied automation points as relative `(offset_from_first_sample, db)` pairs for Paste Automation.
+    pub auto_clipboard: Vec<(u64, f32)>,
     /// Snapshot of selected points' original (point_idx, sample, db) when group-dragging.
     auto_group_drag_orig: Vec<(usize, u64, f32)>,
     pub dragging_clip_list_id: Option<u64>,
@@ -271,6 +280,7 @@ impl Default for TimelineState {
             rename_track_buf: String::new(),
             rename_track_just_opened: false,
             selected_auto_points: None,
+            auto_clipboard: Vec::new(),
             auto_group_drag_orig: Vec::new(),
             dragging_clip_list_id: None,
             last_tracks_rect: Rect::NOTHING,
@@ -328,6 +338,68 @@ impl TimelineState {
             project.tracks[t_idx].automation.remove_point_index(*i);
         }
         valid.len()
+    }
+
+    /// Copy currently selected automation points into `auto_clipboard` as relative offsets from the first point.
+    pub fn copy_selected_auto_points(&mut self, project: &Project) -> usize {
+        let Some((t_idx, ref idxs)) = self.selected_auto_points else {
+            return 0;
+        };
+        if t_idx >= project.tracks.len() || idxs.is_empty() {
+            return 0;
+        }
+        let pts = &project.tracks[t_idx].automation.points;
+        let mut chosen: Vec<(u64, f32)> = idxs
+            .iter()
+            .filter_map(|&i| pts.get(i).map(|p| (p.sample, p.db)))
+            .collect();
+        if chosen.is_empty() {
+            return 0;
+        }
+        chosen.sort_by_key(|&(s, _)| s);
+        chosen.dedup_by_key(|(s, _)| *s);
+        let base = chosen[0].0;
+        self.auto_clipboard = chosen
+            .into_iter()
+            .map(|(s, db)| (s.saturating_sub(base), db))
+            .collect();
+        self.auto_clipboard.len()
+    }
+
+    /// Paste `auto_clipboard` points onto `track_idx` starting at `at_sample` in a single Undo step.
+    pub fn paste_auto_points(
+        &mut self,
+        project: &mut Project,
+        track_idx: usize,
+        at_sample: u64,
+    ) -> usize {
+        if self.auto_clipboard.is_empty() || track_idx >= project.tracks.len() {
+            return 0;
+        }
+        project.push_undo();
+        let mut pasted_samples = Vec::with_capacity(self.auto_clipboard.len());
+        for &(rel, db) in &self.auto_clipboard {
+            let s = at_sample.saturating_add(rel);
+            project.tracks[track_idx].automation.set_point(s, db);
+            pasted_samples.push(s);
+        }
+        let new_idxs: Vec<usize> = project.tracks[track_idx]
+            .automation
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                if pasted_samples.contains(&p.sample) {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !new_idxs.is_empty() {
+            self.selected_auto_points = Some((track_idx, new_idxs));
+        }
+        pasted_samples.len()
     }
 
     pub fn resolve_track_heights(&mut self, tracks: &[crate::model::Track], avail_h: f32) -> Vec<f32> {
@@ -719,7 +791,10 @@ pub fn draw_timeline(
                         .fill(Color32::from_rgb(41, 48, 61))
                         .small(),
                     )
-                    .on_hover_text("Reset track heights evenly (or double-click divider • ⌥+Scroll zooms height)")
+                    .on_hover_text(format!(
+                    "Reset track heights evenly (or double-click divider • {}Scroll zooms height)",
+                    MOD_ALT
+                ))
                     .clicked()
                 {
                     state.reset_track_heights();
@@ -1911,16 +1986,16 @@ fn draw_track_header(
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("Select All on Track (⌘A)").clicked() {
+        if ui.button(format!("Select All on Track ({}A)", MOD_PRIMARY)).clicked() {
             project.select_all_on_track();
             ui.close_menu();
         }
-        if ui.button("Copy Track Audio (⌘C)").clicked() {
+        if ui.button(format!("Copy Track Audio ({}C)", MOD_PRIMARY)).clicked() {
             project.select_all_on_track();
             actions.push(TimelineAction::Copy);
             ui.close_menu();
         }
-        if ui.button("Cut Track Audio (⌘X)").clicked() {
+        if ui.button(format!("Cut Track Audio ({}X)", MOD_PRIMARY)).clicked() {
             project.select_all_on_track();
             actions.push(TimelineAction::Cut);
             ui.close_menu();
@@ -1928,7 +2003,7 @@ fn draw_track_header(
         if ui
             .add_enabled(
                 project.clipboard.is_some(),
-                egui::Button::new("Paste at Playhead (⌘V)"),
+                egui::Button::new(format!("Paste at Playhead ({}V)", MOD_PRIMARY)),
             )
             .clicked()
         {
@@ -1957,7 +2032,7 @@ fn draw_track_header(
             ui.close_menu();
         }
         ui.separator();
-        ui.menu_button("Make Track Mono From ▸", |ui| {
+        ui.menu_button("Make Track Mono From", |ui| {
             for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                 if ui.button(src.label()).clicked() {
                     actions.push(TimelineAction::MakeTrackMono {
@@ -2023,30 +2098,28 @@ fn draw_track_header(
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            // Compact one-click multi-track selection toggle box (no modifier needed!)
-            let sel_box = egui::Button::new(
-                RichText::new(if is_selected { "✓" } else { " " })
-                    .font(FontId::monospace(9.5))
-                    .color(if is_selected {
-                        Color32::BLACK
-                    } else {
-                        Color32::from_rgb(130, 140, 155)
-                    })
-                    .strong(),
-            )
-            .fill(if is_focused {
-                Color32::from_rgb(52, 211, 153)
-            } else if is_selected {
-                Color32::from_rgb(56, 189, 248)
-            } else {
-                Color32::from_rgb(34, 38, 46)
-            })
-            .min_size(Vec2::new(16.0, 16.0));
-            if ui
+            // Compact one-click multi-track selection toggle box (crisp vector checkmark — zero missing glyphs!)
+            let sel_box = egui::Button::new("")
+                .fill(if is_focused {
+                    Color32::from_rgb(52, 211, 153)
+                } else if is_selected {
+                    Color32::from_rgb(56, 189, 248)
+                } else {
+                    Color32::from_rgb(34, 38, 46)
+                })
+                .min_size(Vec2::new(16.0, 16.0));
+            let sel_resp = ui
                 .add(sel_box)
-                .on_hover_text("Toggle track in multi-track selection (sum to Clip List with F9)")
-                .clicked()
-            {
+                .on_hover_text("Toggle track in multi-track selection (sum to Clip List with F9)");
+            if is_selected {
+                let r = sel_resp.rect;
+                let p1 = Pos2::new(r.left() + r.width() * 0.22, r.top() + r.height() * 0.54);
+                let p2 = Pos2::new(r.left() + r.width() * 0.44, r.top() + r.height() * 0.76);
+                let p3 = Pos2::new(r.left() + r.width() * 0.80, r.top() + r.height() * 0.26);
+                ui.painter().line_segment([p1, p2], Stroke::new(1.8_f32, Color32::BLACK));
+                ui.painter().line_segment([p2, p3], Stroke::new(1.8_f32, Color32::BLACK));
+            }
+            if sel_resp.clicked() {
                 project.toggle_track_selected(t_idx);
             }
 
@@ -2087,7 +2160,10 @@ fn draw_track_header(
                             .color(lbl_col)
                             .strong(),
                     )
-                    .on_hover_text("Click to focus • Double-click to rename track • ⌘/Ctrl+Click multi-select • Shift+Click range");
+                    .on_hover_text(format!(
+                    "Click to focus • Double-click to rename track • {}Click multi-select • Shift+Click range",
+                    MOD_PRIMARY
+                ));
                 if title_resp.double_clicked() {
                     state.renaming_track = Some(t_idx);
                     state.rename_track_buf = project.tracks[t_idx].name.clone();
@@ -2180,16 +2256,16 @@ fn draw_track_header(
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("Select All on Track (⌘A)").clicked() {
+                    if ui.button(format!("Select All on Track ({}A)", MOD_PRIMARY)).clicked() {
                         project.select_all_on_track();
                         ui.close_menu();
                     }
-                    if ui.button("Copy Track Audio (⌘C)").clicked() {
+                    if ui.button(format!("Copy Track Audio ({}C)", MOD_PRIMARY)).clicked() {
                         project.select_all_on_track();
                         actions.push(TimelineAction::Copy);
                         ui.close_menu();
                     }
-                    if ui.button("Cut Track Audio (⌘X)").clicked() {
+                    if ui.button(format!("Cut Track Audio ({}X)", MOD_PRIMARY)).clicked() {
                         project.select_all_on_track();
                         actions.push(TimelineAction::Cut);
                         ui.close_menu();
@@ -2197,7 +2273,7 @@ fn draw_track_header(
                     if ui
                         .add_enabled(
                             project.clipboard.is_some(),
-                            egui::Button::new("Paste at Playhead (⌘V)"),
+                            egui::Button::new(format!("Paste at Playhead ({}V)", MOD_PRIMARY)),
                         )
                         .clicked()
                     {
@@ -2205,7 +2281,7 @@ fn draw_track_header(
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.menu_button("Make Track Mono From ▸", |ui| {
+                    ui.menu_button("Make Track Mono From", |ui| {
                         for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                             if ui.button(src.label()).clicked() {
                                 actions.push(TimelineAction::MakeTrackMono {
@@ -2373,7 +2449,10 @@ fn draw_track_header(
             .min_size(Vec2::new(24.0, 20.0));
             if ui
                 .add(arm_btn)
-                .on_hover_text("Arm track for Recording (⌥R on focused track • multiple tracks can be armed)")
+                .on_hover_text(format!(
+                    "Arm track for Recording ({}R on focused track • multiple tracks can be armed)",
+                    MOD_ALT
+                ))
                 .clicked()
             {
                 // Independent multi-track arm toggle!
@@ -2397,7 +2476,11 @@ fn draw_track_header(
                 Color32::from_rgb(34, 38, 46)
             })
             .min_size(Vec2::new(24.0, 20.0));
-            if ui.add(mute_btn).on_hover_text("Mute Track (⌘M)").clicked() {
+            if ui
+                .add(mute_btn)
+                .on_hover_text(format!("Mute Track ({}M)", MOD_ALT))
+                .clicked()
+            {
                 tr.mute = !tr.mute;
                 actions.push(TimelineAction::GraphChanged);
             }
@@ -2418,7 +2501,11 @@ fn draw_track_header(
                 Color32::from_rgb(34, 38, 46)
             })
             .min_size(Vec2::new(24.0, 20.0));
-            if ui.add(solo_btn).on_hover_text("Solo Track").clicked() {
+            if ui
+                .add(solo_btn)
+                .on_hover_text(format!("Solo Track ({}S)", MOD_ALT))
+                .clicked()
+            {
                 tr.solo = !tr.solo;
                 actions.push(TimelineAction::GraphChanged);
             }
@@ -2442,7 +2529,7 @@ fn draw_track_header(
             .min_size(Vec2::new(40.0, 20.0));
             if ui
                 .add(sync_btn)
-                .on_hover_text(format!("QEP Sync Track {} (⇧{})", t_idx + 1, t_idx + 1))
+                .on_hover_text(format!("QEP Sync Track {} (Shift+{})", t_idx + 1, t_idx + 1))
                 .clicked()
             {
                 tr.sync = !tr.sync;
@@ -3773,7 +3860,7 @@ fn draw_track_canvas(
                 p.text(
                     Pos2::new(c.x + 9.0, c.y - 2.0),
                     egui::Align2::LEFT_CENTER,
-                    "Trim Start ◄►",
+                    "Trim Start ←→",
                     FontId::monospace(9.0),
                     Color32::from_rgb(130, 235, 255),
                 );
@@ -3805,7 +3892,7 @@ fn draw_track_canvas(
                 p.text(
                     Pos2::new(c.x - 9.0, c.y - 2.0),
                     egui::Align2::RIGHT_CENTER,
-                    "◄► Trim End",
+                    "←→ Trim End",
                     FontId::monospace(9.0),
                     Color32::from_rgb(130, 235, 255),
                 );
@@ -4287,8 +4374,9 @@ fn draw_track_canvas(
                     }
                 }
             } else if state.show_automation {
+                // Place new dot cleanly ON the existing automation line at nearest X (zero kink/shift!)
                 let s = state.x_to_sample(pos.x, rect.left());
-                let db = y_to_db(pos.y, rect);
+                let db = project.tracks[t_idx].automation.db_at(s);
                 project.push_undo();
                 project.tracks[t_idx].automation.set_point(s, db);
                 state.selected_auto_points = None;
@@ -5173,19 +5261,63 @@ fn draw_track_canvas(
             project.select_only_track(t_idx);
         }
 
+        let mut showed_auto_section = false;
         if let Some((st, ref idxs)) = state.selected_auto_points {
             if st == t_idx && !idxs.is_empty() {
                 let n = idxs.len();
                 if ui
-                    .button(format!("Delete {} Selected Automation Point(s) (⌫)", n))
+                    .button(format!(
+                        "Copy {} Selected Automation Point(s) ({}C)",
+                        n, MOD_PRIMARY
+                    ))
+                    .clicked()
+                {
+                    let copied = state.copy_selected_auto_points(project);
+                    if copied > 0 {
+                        actions.push(TimelineAction::AutoPointsCopied(copied));
+                    }
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!(
+                        "Delete {} Selected Automation Point(s) ({})",
+                        n, KEY_DEL
+                    ))
                     .clicked()
                 {
                     state.delete_selected_auto_points(project);
                     actions.push(TimelineAction::GraphChanged);
                     ui.close_menu();
                 }
-                ui.separator();
+                showed_auto_section = true;
             }
+        }
+        if !state.auto_clipboard.is_empty() {
+            let paste_s = state.context_menu_track_sample.unwrap_or(project.playhead);
+            let n = state.auto_clipboard.len();
+            if ui
+                .button(format!(
+                    "Paste Automation ({} pts) Here ({})",
+                    n,
+                    crate::model::format_timecode_full(paste_s, project.sample_rate)
+                ))
+                .clicked()
+            {
+                let pasted = state.paste_auto_points(project, t_idx, paste_s);
+                if pasted > 0 {
+                    actions.push(TimelineAction::AutoPointsPasted {
+                        track_idx: t_idx,
+                        count: pasted,
+                        sample: paste_s,
+                    });
+                    actions.push(TimelineAction::GraphChanged);
+                }
+                ui.close_menu();
+            }
+            showed_auto_section = true;
+        }
+        if showed_auto_section {
+            ui.separator();
         }
 
         let locked_clip_id = state.context_menu_clip.and_then(|(mt, cid)| {
@@ -5318,7 +5450,7 @@ fn draw_track_canvas(
                 });
                 ui.close_menu();
             }
-            ui.menu_button("Make Clip Mono From ▸", |ui| {
+            ui.menu_button("Make Clip Mono From", |ui| {
                 for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                     if ui.button(src.label()).clicked() {
                         actions.push(TimelineAction::MakeClipMono {
@@ -5338,14 +5470,14 @@ fn draw_track_canvas(
                 .unwrap_or(false);
             let mute_lbl = if clip_gid.is_some() {
                 if is_clip_muted {
-                    "Unmute Clip Group (⌥M / Alt+M)"
+                    format!("Unmute Clip Group ({}M)", MOD_PRIMARY)
                 } else {
-                    "Mute Clip Group (⌥M / Alt+M)"
+                    format!("Mute Clip Group ({}M)", MOD_PRIMARY)
                 }
             } else if is_clip_muted {
-                "Unmute Clip (⌥M / Alt+M)"
+                format!("Unmute Clip ({}M)", MOD_PRIMARY)
             } else {
-                "Mute Clip (⌥M / Alt+M)"
+                format!("Mute Clip ({}M)", MOD_PRIMARY)
             };
             if ui.button(mute_lbl).clicked() {
                 actions.push(TimelineAction::ToggleMuteClip {
@@ -5354,7 +5486,10 @@ fn draw_track_canvas(
                 });
                 ui.close_menu();
             }
-            if ui.button("Duplicate Clip (⌥/Alt+Drag)").clicked() {
+            if ui
+                .button(format!("Duplicate Clip ({}Drag)", MOD_ALT))
+                .clicked()
+            {
                 actions.push(TimelineAction::DuplicateClip {
                     track_idx: t_idx,
                     clip_id: cid,
@@ -5389,7 +5524,7 @@ fn draw_track_canvas(
                 ui.close_menu();
             }
         }
-        ui.menu_button("Make Track Mono From ▸", |ui| {
+        ui.menu_button("Make Track Mono From", |ui| {
             for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                 if ui.button(src.label()).clicked() {
                     actions.push(TimelineAction::MakeTrackMono {
@@ -5402,16 +5537,22 @@ fn draw_track_canvas(
         });
         ui.separator();
 
-        ui.menu_button("Insert Silence at Playhead ▸", |ui| {
-            for (lbl, secs) in [
-                ("0.2 s  (⌘1)", 0.2),
-                ("0.5 s  (⌘2)", 0.5),
-                ("1.0 s  (⌘3)", 1.0),
-                ("5.0 s  (⌘4)", 5.0),
-                ("10.0 s (⌘5)", 10.0),
-            ] {
-                if ui.button(lbl).clicked() {
-                    actions.push(TimelineAction::InsertSilence(secs));
+        ui.menu_button("Insert Silence at Playhead", |ui| {
+            for (idx, (lbl, secs)) in [
+                ("0.2 s", 0.2),
+                ("0.5 s", 0.5),
+                ("1.0 s", 1.0),
+                ("5.0 s", 5.0),
+                ("10.0 s", 10.0),
+            ]
+            .iter()
+            .enumerate()
+            {
+                if ui
+                    .button(format!("{}  ({}{})", lbl, MOD_PRIMARY, idx + 1))
+                    .clicked()
+                {
+                    actions.push(TimelineAction::InsertSilence(*secs));
                     ui.close_menu();
                 }
             }
@@ -5421,21 +5562,33 @@ fn draw_track_canvas(
 
         let has_sel = project.selection_range().is_some();
         if ui
-            .add_enabled(has_sel, egui::Button::new("Delete Selection / Ripple (⌫ / ⌘⌫)"))
+            .add_enabled(
+                has_sel,
+                egui::Button::new(format!(
+                    "Delete Selection / Ripple ({} / {}{})",
+                    KEY_DEL, MOD_PRIMARY, KEY_DEL
+                )),
+            )
             .clicked()
         {
             actions.push(TimelineAction::RippleDelete);
             ui.close_menu();
         }
         if ui
-            .add_enabled(has_sel, egui::Button::new("Erase Selection / Silence (⌘E)"))
+            .add_enabled(
+                has_sel,
+                egui::Button::new(format!("Erase Selection / Silence ({}E)", MOD_PRIMARY)),
+            )
             .clicked()
         {
             actions.push(TimelineAction::Erase);
             ui.close_menu();
         }
         if ui
-            .add_enabled(has_sel, egui::Button::new("Crop Both (⌘T)"))
+            .add_enabled(
+                has_sel,
+                egui::Button::new(format!("Crop Both ({}T)", MOD_PRIMARY)),
+            )
             .clicked()
         {
             actions.push(TimelineAction::CropBoth);
@@ -5443,16 +5596,31 @@ fn draw_track_canvas(
         }
 
         ui.separator();
-        if ui.add_enabled(has_sel, egui::Button::new("Cut (⌘X)")).clicked() {
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(format!("Cut ({}X)", MOD_PRIMARY)),
+            )
+            .clicked()
+        {
             actions.push(TimelineAction::Cut);
             ui.close_menu();
         }
-        if ui.add_enabled(has_sel, egui::Button::new("Copy (⌘C)")).clicked() {
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(format!("Copy ({}C)", MOD_PRIMARY)),
+            )
+            .clicked()
+        {
             actions.push(TimelineAction::Copy);
             ui.close_menu();
         }
         if ui
-            .add_enabled(project.clipboard.is_some(), egui::Button::new("Paste at Playhead (⌘V)"))
+            .add_enabled(
+                project.clipboard.is_some(),
+                egui::Button::new(format!("Paste at Playhead ({}V)", MOD_PRIMARY)),
+            )
             .clicked()
         {
             actions.push(TimelineAction::Paste);
@@ -5460,11 +5628,23 @@ fn draw_track_canvas(
         }
 
         ui.separator();
-        if ui.add_enabled(has_sel, egui::Button::new("Gain +1 dB (+ / ⌘↑)")).clicked() {
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(format!("Gain +1 dB (+ / {}↑)", MOD_PRIMARY)),
+            )
+            .clicked()
+        {
             actions.push(TimelineAction::GainDelta(1.0));
             ui.close_menu();
         }
-        if ui.add_enabled(has_sel, egui::Button::new("Gain -1 dB (- / ⌘↓)")).clicked() {
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(format!("Gain -1 dB (- / {}↓)", MOD_PRIMARY)),
+            )
+            .clicked()
+        {
             actions.push(TimelineAction::GainDelta(-1.0));
             ui.close_menu();
         }
@@ -5489,11 +5669,12 @@ fn draw_track_canvas(
         let sel_count = project.active_selected_tracks().len();
         let copy_clip_lbl = if sel_count > 1 {
             format!(
-                "Sum Selection ({}) → Clip List (F9 / ⇧⌘C)",
-                project.selected_tracks_label()
+                "Sum Selection ({}) → Clip List (F9 / Shift+{}C)",
+                project.selected_tracks_label(),
+                MOD_PRIMARY
             )
         } else {
-            "Copy Selection → Clip List (F9 / ⇧⌘C)".to_string()
+            format!("Copy Selection → Clip List (F9 / Shift+{}C)", MOD_PRIMARY)
         };
         if ui
             .add_enabled(has_sel, egui::Button::new(copy_clip_lbl))
@@ -5504,11 +5685,16 @@ fn draw_track_canvas(
         }
         let inv_clip_lbl = if sel_count > 1 {
             format!(
-                "Sum Inverted ({}) → Clip List (⇧F9 / ⌥⌘C)",
-                project.selected_tracks_label()
+                "Sum Inverted ({}) → Clip List (Shift+F9 / {}{}C)",
+                project.selected_tracks_label(),
+                MOD_ALT,
+                MOD_PRIMARY
             )
         } else {
-            "Copy Inverted → Clip List (⇧F9 / ⌥⌘C)".to_string()
+            format!(
+                "Copy Inverted → Clip List (Shift+F9 / {}{}C)",
+                MOD_ALT, MOD_PRIMARY
+            )
         };
         if ui
             .add_enabled(has_sel, egui::Button::new(inv_clip_lbl))
@@ -5582,8 +5768,8 @@ fn draw_stereo_out_strip(
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new(if minimized { "▸" } else { "▾" })
-                            .font(FontId::monospace(9.5))
+                        RichText::new(if minimized { "▶" } else { "▼" })
+                            .font(FontId::monospace(9.0))
                             .color(Color32::from_rgb(230, 236, 246)),
                     )
                     .fill(Color32::from_rgb(42, 49, 62))
@@ -6252,5 +6438,35 @@ mod follow_tests {
         assert_eq!(snap_near_track_start(4_800, sr), 0); // 0.1 s -> snaps to 0
         assert_eq!(snap_near_track_start(9_600, sr), 0); // 0.2 s -> snaps to 0
         assert_eq!(snap_near_track_start(9_601, sr), 9_601); // > 0.2 s -> exact position
+    }
+
+    #[test]
+    fn test_copy_and_paste_automation_points_relative_offsets_and_undo() {
+        let mut proj = Project::new(48_000);
+        proj.tracks[0].automation.set_point(10_000, 0.0);
+        proj.tracks[0].automation.set_point(20_000, -12.0);
+        proj.tracks[0].automation.set_point(30_000, -12.0);
+        proj.tracks[0].automation.set_point(40_000, 0.0);
+
+        let mut st = TimelineState::default();
+        st.selected_auto_points = Some((0, vec![0, 1, 2, 3]));
+        assert_eq!(st.copy_selected_auto_points(&proj), 4);
+        assert_eq!(
+            st.auto_clipboard,
+            vec![(0, 0.0), (10_000, -12.0), (20_000, -12.0), (30_000, 0.0)]
+        );
+
+        // Paste onto Track 2 at sample 100_000
+        assert_eq!(st.paste_auto_points(&mut proj, 1, 100_000), 4);
+        assert_eq!(proj.tracks[1].automation.points.len(), 4);
+        assert_eq!(proj.tracks[1].automation.points[0].sample, 100_000);
+        assert!((proj.tracks[1].automation.db_at(115_000) - (-12.0)).abs() < 1e-4);
+
+        // Double-click along a sloped ramp returns exact existing dB without shifting the line
+        assert!((proj.tracks[1].automation.db_at(105_000) - (-6.0)).abs() < 1e-4);
+
+        // Single Undo removes the entire pasted automation group
+        assert!(proj.undo());
+        assert!(proj.tracks[1].automation.points.is_empty());
     }
 }

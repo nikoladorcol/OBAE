@@ -1,9 +1,31 @@
 pub mod channel_strip;
 pub mod clip_list;
 pub mod clocks;
+pub mod drag_out;
 pub mod help;
 pub mod shortcuts;
 pub mod timeline;
+
+/// Platform-native, guaranteed-font-safe shortcut labels (ZERO missing-glyph boxes on Windows/macOS/Linux!).
+#[cfg(target_os = "macos")]
+pub(crate) const MOD_PRIMARY: &str = "Cmd+";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const MOD_PRIMARY: &str = "Ctrl+";
+
+#[cfg(target_os = "macos")]
+pub(crate) const MOD_ALT: &str = "Opt+";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const MOD_ALT: &str = "Alt+";
+
+#[cfg(target_os = "macos")]
+pub(crate) const KEY_ENTER: &str = "Return";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const KEY_ENTER: &str = "Enter";
+
+#[cfg(target_os = "macos")]
+pub(crate) const KEY_DEL: &str = "Delete";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const KEY_DEL: &str = "Del";
 
 use crate::audio::{AudioEngine, PlaybackGraph, TransportCommand, TransportStatus};
 use crate::media::{self, ExportChannels, ExportFormat, ExportOptions, WavBitDepth};
@@ -150,6 +172,8 @@ pub struct ObaeApp {
     /// Writes a small marker to the OS text clipboard on Copy/Cut so egui-winit always
     /// dispatches `Event::Paste` on Cmd/Ctrl+V even if the OS clipboard was previously empty.
     sync_os_clipboard_marker: bool,
+    /// True when the most recent Copy action copied selected automation points (so Cmd/Ctrl+V pastes automation).
+    last_copy_was_auto: bool,
     /// Unsaved project exit confirmation modal state.
     show_exit_confirm_dialog: bool,
     allow_close_confirmed: bool,
@@ -254,6 +278,7 @@ impl ObaeApp {
             input_monitor: false,
             cliplist_backup_enabled,
             sync_os_clipboard_marker: false,
+            last_copy_was_auto: false,
             show_exit_confirm_dialog: false,
             allow_close_confirmed: false,
             ui_scale,
@@ -2078,8 +2103,29 @@ impl ObaeApp {
             }
             QepShortcut::MuteTrack => {
                 let t = self.project.focused_track;
-                self.project.tracks[t].mute = !self.project.tracks[t].mute;
-                self.sync_graph();
+                if let Some(tr) = self.project.tracks.get_mut(t) {
+                    tr.mute = !tr.mute;
+                    let muted = tr.mute;
+                    self.sync_graph();
+                    self.set_status(if muted {
+                        format!("Track {} MUTED ({}M)", t + 1, MOD_ALT)
+                    } else {
+                        format!("Track {} Unmuted ({}M)", t + 1, MOD_ALT)
+                    });
+                }
+            }
+            QepShortcut::SoloTrack => {
+                let f = self.project.focused_track;
+                if let Some(t) = self.project.tracks.get_mut(f) {
+                    t.solo = !t.solo;
+                    let soloed = t.solo;
+                    self.sync_graph();
+                    self.set_status(if soloed {
+                        format!("Track {} SOLO ({}S)", f + 1, MOD_ALT)
+                    } else {
+                        format!("Track {} Solo Off ({}S)", f + 1, MOD_ALT)
+                    });
+                }
             }
             QepShortcut::SnapToggle => {
                 self.project.snap_enabled = !self.project.snap_enabled;
@@ -2106,6 +2152,7 @@ impl ObaeApp {
                 let lbl = self.project.selected_tracks_label();
                 let multi = self.project.active_selected_tracks().len() > 1;
                 if self.project.cut_selection() {
+                    self.last_copy_was_auto = false;
                     self.sync_os_clipboard_marker = true;
                     self.sync_graph();
                     if multi {
@@ -2116,19 +2163,45 @@ impl ObaeApp {
                 }
             }
             QepShortcut::Copy => {
-                let lbl = self.project.selected_tracks_label();
-                let multi = self.project.active_selected_tracks().len() > 1;
-                if self.project.copy_selection() {
+                // If automation points are selected via Cmd/Ctrl+Drag marquee (or Cmd+Click),
+                // copy those automation points for Right-Click -> Paste Automation or Cmd/Ctrl+V!
+                let copied_auto = self.timeline.copy_selected_auto_points(&self.project);
+                if copied_auto > 0 {
+                    self.last_copy_was_auto = true;
                     self.sync_os_clipboard_marker = true;
-                    if multi {
-                        self.set_status(format!("Copied selection ({})", lbl));
-                    } else {
-                        self.set_status("Copied selection");
+                    self.set_status(format!(
+                        "Copied {} automation point(s) — Right-click anywhere to Paste Automation",
+                        copied_auto
+                    ));
+                } else {
+                    let lbl = self.project.selected_tracks_label();
+                    let multi = self.project.active_selected_tracks().len() > 1;
+                    if self.project.copy_selection() {
+                        self.last_copy_was_auto = false;
+                        self.sync_os_clipboard_marker = true;
+                        if multi {
+                            self.set_status(format!("Copied selection ({})", lbl));
+                        } else {
+                            self.set_status("Copied selection");
+                        }
                     }
                 }
             }
             QepShortcut::Paste => {
-                if self.project.paste_at_playhead() {
+                if self.last_copy_was_auto && !self.timeline.auto_clipboard.is_empty() {
+                    let t = self.project.focused_track;
+                    let pos = self.project.playhead;
+                    let n = self.timeline.paste_auto_points(&mut self.project, t, pos);
+                    if n > 0 {
+                        self.sync_graph();
+                        self.set_status(format!(
+                            "Pasted {} automation point(s) on Track {} at {}",
+                            n,
+                            t + 1,
+                            format_timecode_full(pos, self.project.sample_rate)
+                        ));
+                    }
+                } else if self.project.paste_at_playhead() {
                     self.sync_graph();
                     self.set_status("Pasted at Playhead");
                 }
@@ -2174,9 +2247,9 @@ impl ObaeApp {
                 if let Some(muted) = self.project.toggle_mute_clips(&targets) {
                     self.sync_graph();
                     self.set_status(if muted {
-                        "Muted clip(s) (⌥M / Alt+M)"
+                        format!("Muted clip(s) ({}M)", MOD_PRIMARY)
                     } else {
-                        "Unmuted clip(s) (⌥M / Alt+M)"
+                        format!("Unmuted clip(s) ({}M)", MOD_PRIMARY)
                     });
                 } else {
                     self.set_status("Select a clip (or place Playhead on a clip) to Mute/Unmute");
@@ -2390,6 +2463,60 @@ impl eframe::App for ObaeApp {
 
         // Keep dynamic loop & selection bounds synced lock-free into the RT audio thread every frame!
         self.engine.shared.sync_live_loop(&self.project);
+
+        // Outbound OS Drag-and-Drop from Clip List into external apps (Jutel QEP, Sound Forge,
+        // Logic Pro, Explorer, Finder, etc.) the instant the user drags a clip outside the TinyDAW window!
+        if let Some(drag_id) = self.timeline.dragging_clip_list_id {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            if drag_out::is_primary_drag_outside_window() {
+                self.timeline.dragging_clip_list_id = None;
+                let to_export: Vec<(String, Arc<AudioBuffer>)> =
+                    if self.clip_list_ui.selected_ids.len() > 1
+                        && self.clip_list_ui.is_selected(drag_id)
+                    {
+                        self.project
+                            .clip_list
+                            .iter()
+                            .filter(|c| self.clip_list_ui.is_selected(c.id))
+                            .map(|c| (c.name.clone(), c.buffer.clone()))
+                            .collect()
+                    } else {
+                        self.project
+                            .clip_list
+                            .iter()
+                            .find(|c| c.id == drag_id)
+                            .map(|c| vec![(c.name.clone(), c.buffer.clone())])
+                            .unwrap_or_default()
+                    };
+                if !to_export.is_empty() {
+                    let count = to_export.len();
+                    let first_name = to_export[0].0.clone();
+                    match drag_out::stage_clips_for_external_drag(
+                        &to_export,
+                        self.export_options.wav_bit_depth,
+                    ) {
+                        Ok(paths) => {
+                            if let Err(e) = drag_out::start_external_file_drag(&paths) {
+                                self.set_status(format!("External drag error: {}", e));
+                            } else if count == 1 {
+                                self.set_status(format!(
+                                    "Dragged '{}.wav' out to external app",
+                                    first_name
+                                ));
+                            } else {
+                                self.set_status(format!(
+                                    "Dragged {} clips (.wav) out to external app",
+                                    count
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            self.set_status(format!("External drag export error: {}", e));
+                        }
+                    }
+                }
+            }
+        }
 
         // 1. Poll real-time audio engine state & meters
         let status = self.engine.shared.get_status();
@@ -2655,40 +2782,64 @@ impl eframe::App for ObaeApp {
                         self.handle_shortcut(QepShortcut::SplitClipAtPlayhead);
                         ui.close_menu();
                     }
-                    if ui.button("Delete Selection / Ripple (⌫ / ⌘⌫)").clicked() {
+                    if ui
+                        .button(format!(
+                            "Delete Selection / Ripple ({} / {}{})",
+                            KEY_DEL, MOD_PRIMARY, KEY_DEL
+                        ))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::RippleDelete);
                         ui.close_menu();
                     }
-                    if ui.button("Erase Selection / Silence (⌘E)").clicked() {
+                    if ui
+                        .button(format!("Erase Selection / Silence ({}E)", MOD_PRIMARY))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::Erase);
                         ui.close_menu();
                     }
-                    if ui.button("Crop Both (⌘T)").clicked() {
+                    if ui
+                        .button(format!("Crop Both ({}T)", MOD_PRIMARY))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::CropBoth);
                         ui.close_menu();
                     }
                     ui.separator();
                     ui.menu_button("Insert Silence at Playhead", |ui| {
-                        for (lbl, secs) in [
-                            ("0.2 seconds (⌘1)", 0.2),
-                            ("0.5 seconds (⌘2)", 0.5),
-                            ("1.0 second  (⌘3)", 1.0),
-                            ("5.0 seconds (⌘4)", 5.0),
-                            ("10.0 seconds (⌘5)", 10.0),
-                        ] {
-                            if ui.button(lbl).clicked() {
-                                self.project.insert_silence(secs);
+                        for (idx, (lbl, secs)) in [
+                            ("0.2 seconds", 0.2),
+                            ("0.5 seconds", 0.5),
+                            ("1.0 second ", 1.0),
+                            ("5.0 seconds", 5.0),
+                            ("10.0 seconds", 10.0),
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            if ui
+                                .button(format!("{} ({}{})", lbl, MOD_PRIMARY, idx + 1))
+                                .clicked()
+                            {
+                                self.project.insert_silence(*secs);
                                 self.sync_graph();
                                 ui.close_menu();
                             }
                         }
                     });
                     ui.separator();
-                    if ui.button("Gain +1 dB on Selection (+ / ⌘↑)").clicked() {
+                    if ui
+                        .button(format!("Gain +1 dB on Selection (+ / {}↑)", MOD_PRIMARY))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::GainUp1Db);
                         ui.close_menu();
                     }
-                    if ui.button("Gain -1 dB on Selection (- / ⌘↓)").clicked() {
+                    if ui
+                        .button(format!("Gain -1 dB on Selection (- / {}↓)", MOD_PRIMARY))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::GainDown1Db);
                         ui.close_menu();
                     }
@@ -2705,7 +2856,7 @@ impl eframe::App for ObaeApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.menu_button("Make Track Mono to Clip List ▸", |ui| {
+                    ui.menu_button("Make Track Mono to Clip List", |ui| {
                         let t = self.project.focused_track;
                         for src in [MonoSource::Left, MonoSource::Right, MonoSource::Both] {
                             if ui.button(src.label()).clicked() {
@@ -2830,15 +2981,28 @@ impl eframe::App for ObaeApp {
                         self.open_dly_track = Some(self.project.focused_track);
                         ui.close_menu();
                     }
-                    if ui.button("Arm / Disarm Focused Track (⌥R)").clicked() {
+                    if ui
+                        .button(format!("Arm / Disarm Focused Track ({}R)", MOD_ALT))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::ArmFocusedTrackToggle);
                         ui.close_menu();
                     }
-                    if ui.button("Mute Focused Track (⌘M)").clicked() {
+                    if ui
+                        .button(format!("Mute Focused Track ({}M)", MOD_ALT))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::MuteTrack);
                         ui.close_menu();
                     }
-                    if ui.button("Sync All Tracks (⇧0)").clicked() {
+                    if ui
+                        .button(format!("Solo Focused Track ({}S)", MOD_ALT))
+                        .clicked()
+                    {
+                        self.handle_shortcut(QepShortcut::SoloTrack);
+                        ui.close_menu();
+                    }
+                    if ui.button("Sync All Tracks (Shift+0)").clicked() {
                         self.project.toggle_sync_all();
                         ui.close_menu();
                     }
@@ -2849,7 +3013,10 @@ impl eframe::App for ObaeApp {
                         self.play_stop_or_roll_record();
                         ui.close_menu();
                     }
-                    if ui.button("Return Playhead: Start ↔ 00:00 (↩)").clicked() {
+                    if ui
+                        .button(format!("Return Playhead: Start ↔ 00:00 ({})", KEY_ENTER))
+                        .clicked()
+                    {
                         self.enter_return_toggle();
                         ui.close_menu();
                     }
@@ -2863,7 +3030,10 @@ impl eframe::App for ObaeApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("Go to Time... (⌘G)").clicked() {
+                    if ui
+                        .button(format!("Go to Time... ({}G)", MOD_PRIMARY))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::GoToTime);
                         ui.close_menu();
                     }
@@ -2949,7 +3119,7 @@ impl eframe::App for ObaeApp {
                     }
                     ui.separator();
                     ui.menu_button(
-                        format!("UI Scale / Low Vision ({:.0}%) ▸", self.ui_scale * 100.0),
+                        format!("UI Scale / Low Vision ({:.0}%)", self.ui_scale * 100.0),
                         |ui| {
                             for &(scale, label) in &[
                                 (1.00_f32, "100% — Normal (Default)"),
@@ -3101,7 +3271,14 @@ impl eframe::App for ObaeApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
-                            if ui.button("⏮").on_hover_text("Return Playhead: Start ↔ 00:00 (↩)").clicked() {
+                            if ui
+                                .button("⏮")
+                                .on_hover_text(format!(
+                                    "Return Playhead: Start ↔ 00:00 ({})",
+                                    KEY_ENTER
+                                ))
+                                .clicked()
+                            {
                                 self.enter_return_toggle();
                             }
                             if ui.button("◀◀").on_hover_text("Rewind 5x").clicked() {
@@ -3247,19 +3424,51 @@ impl eframe::App for ObaeApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
-                            if ui.small_button("✂ Ripple Del").on_hover_text("Delete Selection with micro-crossfade (⌫ / ⌘⌫)").clicked() {
+                            if ui
+                                .small_button("✂ Ripple Del")
+                                .on_hover_text(format!(
+                                    "Delete Selection with micro-crossfade ({} / {}{})",
+                                    KEY_DEL, MOD_PRIMARY, KEY_DEL
+                                ))
+                                .clicked()
+                            {
                                 self.handle_shortcut(QepShortcut::RippleDelete);
                             }
-                            if ui.small_button("Erase").on_hover_text("Erase to Silence without shifting (⌘E)").clicked() {
+                            if ui
+                                .small_button("Erase")
+                                .on_hover_text(format!(
+                                    "Erase to Silence without shifting ({}E)",
+                                    MOD_PRIMARY
+                                ))
+                                .clicked()
+                            {
                                 self.handle_shortcut(QepShortcut::Erase);
                             }
-                            if ui.small_button("Crop").on_hover_text("Crop Both (⌘T)").clicked() {
+                            if ui
+                                .small_button("Crop")
+                                .on_hover_text(format!("Crop Both ({}T)", MOD_PRIMARY))
+                                .clicked()
+                            {
                                 self.handle_shortcut(QepShortcut::CropBoth);
                             }
-                            if ui.small_button("-1dB").on_hover_text("Lower selection by 1 dB (- / ⌘↓)").clicked() {
+                            if ui
+                                .small_button("-1dB")
+                                .on_hover_text(format!(
+                                    "Lower selection by 1 dB (- / {}↓)",
+                                    MOD_PRIMARY
+                                ))
+                                .clicked()
+                            {
                                 self.handle_shortcut(QepShortcut::GainDown1Db);
                             }
-                            if ui.small_button("+1dB").on_hover_text("Raise selection by 1 dB (+ / ⌘↑)").clicked() {
+                            if ui
+                                .small_button("+1dB")
+                                .on_hover_text(format!(
+                                    "Raise selection by 1 dB (+ / {}↑)",
+                                    MOD_PRIMARY
+                                ))
+                                .clicked()
+                            {
                                 self.handle_shortcut(QepShortcut::GainUp1Db);
                             }
                             if ui.small_button("Fade In (I)").clicked() {
@@ -3290,7 +3499,11 @@ impl eframe::App for ObaeApp {
                             } else {
                                 Color32::from_rgb(41, 48, 61)
                             });
-                            if ui.add(snap_btn).on_hover_text("Snap On/Off (F8 / ⌘K)").clicked() {
+                            if ui
+                                .add(snap_btn)
+                                .on_hover_text(format!("Snap On/Off (F8 / {}K)", MOD_PRIMARY))
+                                .clicked()
+                            {
                                 self.handle_shortcut(QepShortcut::SnapToggle);
                             }
 
@@ -3310,7 +3523,7 @@ impl eframe::App for ObaeApp {
                             } else {
                                 Color32::from_rgb(41, 48, 61)
                             });
-                            if ui.add(sync_btn).on_hover_text("Sync All Tracks (⇧0)").clicked() {
+                            if ui.add(sync_btn).on_hover_text("Sync All Tracks (Shift+0)").clicked() {
                                 self.project.toggle_sync_all();
                             }
 
@@ -3675,8 +3888,8 @@ impl eframe::App for ObaeApp {
                         let expand_btn = ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("◂")
-                                        .font(FontId::monospace(12.0))
+                                    RichText::new("◀")
+                                        .font(FontId::monospace(10.5))
                                         .color(Color32::from_rgb(230, 238, 250))
                                         .strong(),
                                 )
@@ -3778,14 +3991,17 @@ impl eframe::App for ObaeApp {
                         self.play_end_of_selection();
                     }
                     if ui
-                        .button("Jump (⌘J)")
-                        .on_hover_text("Audition Jump: start playing T seconds before selection (⌘J)")
+                        .button(format!("Jump ({}J)", MOD_PRIMARY))
+                        .on_hover_text(format!(
+                            "Audition Jump: start playing T seconds before selection ({}J)",
+                            MOD_PRIMARY
+                        ))
                         .clicked()
                     {
                         self.audition_jump();
                     }
 
-                    let loop_btn = egui::Button::new("🔁 Loop (L)").fill(if self.project.loop_enabled {
+                    let loop_btn = egui::Button::new("Loop (L)").fill(if self.project.loop_enabled {
                         Color32::from_rgb(35, 115, 70)
                     } else {
                         Color32::from_rgb(36, 40, 48)
@@ -3796,14 +4012,18 @@ impl eframe::App for ObaeApp {
 
                     ui.separator();
 
-                    // Audition Time (0.5s .. 10.0s, F5/F6 or ⌘[/⌘])
+                    // Audition Time (0.5s .. 10.0s, F5/F6 or Cmd/Ctrl+[/])
                     ui.label(
                         RichText::new("AUDITION:")
                             .font(FontId::monospace(10.0))
                             .color(Color32::from_rgb(145, 155, 170))
                             .strong(),
                     );
-                    if ui.button("-").on_hover_text("Decrease Audition 0.5s (F6 / ⌘[)").clicked() {
+                    if ui
+                        .button("-")
+                        .on_hover_text(format!("Decrease Audition 0.5s (F6 / {}[)", MOD_PRIMARY))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::AuditionDecrease);
                     }
                     ui.label(
@@ -3812,7 +4032,11 @@ impl eframe::App for ObaeApp {
                             .color(Color32::from_rgb(245, 210, 75))
                             .strong(),
                     );
-                    if ui.button("+").on_hover_text("Increase Audition 0.5s (F5 / ⌘])").clicked() {
+                    if ui
+                        .button("+")
+                        .on_hover_text(format!("Increase Audition 0.5s (F5 / {}])", MOD_PRIMARY))
+                        .clicked()
+                    {
                         self.handle_shortcut(QepShortcut::AuditionIncrease);
                     }
 
@@ -4418,6 +4642,26 @@ impl eframe::App for ObaeApp {
                     } else {
                         self.set_status(format!("Maximum {} tracks reached", MAX_TRACKS));
                     }
+                }
+                TimelineAction::AutoPointsCopied(n) => {
+                    self.last_copy_was_auto = true;
+                    self.sync_os_clipboard_marker = true;
+                    self.set_status(format!(
+                        "Copied {} automation point(s) — Right-click anywhere to Paste Automation",
+                        n
+                    ));
+                }
+                TimelineAction::AutoPointsPasted {
+                    track_idx,
+                    count,
+                    sample,
+                } => {
+                    self.set_status(format!(
+                        "Pasted {} automation point(s) on Track {} at {}",
+                        count,
+                        track_idx + 1,
+                        format_timecode_full(sample, self.project.sample_rate)
+                    ));
                 }
             }
         }

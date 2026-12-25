@@ -80,7 +80,8 @@ pub enum QepShortcut {
     ArmFocusedTrackToggle, // Option+R: toggle Arm on focused track
     SyncAll,
     SyncTrack(usize),
-    MuteTrack,
+    MuteTrack, // Option+M (macOS) / Alt+M (Windows): toggle Mute on focused track
+    SoloTrack, // Option+S (macOS) / Alt+S (Windows): toggle Solo on focused track
     SnapToggle,
 
     // Editing & Levels
@@ -91,7 +92,7 @@ pub enum QepShortcut {
     Paste,
     RippleDelete,
     SplitClipAtPlayhead,  // S: split clip(s) at Playhead position
-    MuteSelectedClips,    // Option+M (macOS) / Alt+M (Windows): toggle Mute on selected/group/under-playhead clip(s)
+    MuteSelectedClips,    // Cmd+M (macOS) / Ctrl+M (Windows): toggle Mute on selected/group/under-playhead clip(s)
     Erase,
     CropBoth,
     SelectCurrentClip,
@@ -192,7 +193,7 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
                 Key::A if shift_only => Some(QepShortcut::SelectCurrentClip),
                 Key::G if primary_only => Some(QepShortcut::GoToTime),
                 Key::J if primary_only => Some(QepShortcut::AuditionJump),
-                Key::M if primary_only => Some(QepShortcut::MuteTrack),
+                Key::M if primary_only => Some(QepShortcut::MuteSelectedClips),
                 Key::K if primary_only => Some(QepShortcut::SnapToggle),
                 Key::I if primary_only => Some(QepShortcut::OpenToClipList),
                 Key::P if primary_only => Some(QepShortcut::PlayClipList),
@@ -363,12 +364,13 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
                 Key::T if no_mod => Some(QepShortcut::ArmRecordMarkerToggle),
                 Key::P if no_mod => Some(QepShortcut::Pause),
                 Key::Escape if no_mod => Some(QepShortcut::StopOrDisarm),
+                Key::S if alt_only => Some(QepShortcut::SoloTrack),
                 Key::S if no_mod => Some(QepShortcut::SplitClipAtPlayhead),
                 Key::L if no_mod => Some(QepShortcut::LoopToggle),
                 Key::X if no_mod => Some(QepShortcut::ToggleWaveformZoom),
                 Key::B if no_mod => Some(QepShortcut::ScrubDecrease),
                 Key::N if no_mod => Some(QepShortcut::ScrubIncrease),
-                Key::M if alt_only => Some(QepShortcut::MuteSelectedClips),
+                Key::M if alt_only => Some(QepShortcut::MuteTrack),
                 Key::M if no_mod => Some(QepShortcut::AddMarker),
                 Key::J if no_mod => Some(QepShortcut::PrevMarker),
                 Key::K if no_mod => Some(QepShortcut::NextMarker),

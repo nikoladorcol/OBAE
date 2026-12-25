@@ -1,5 +1,6 @@
 use crate::model::format_timecode_full;
 use crate::model::project::Project;
+use crate::ui::{MOD_ALT, MOD_PRIMARY};
 use egui::{Color32, FontId, RichText, Rounding, Stroke, Ui};
 
 #[derive(Clone, Debug)]
@@ -96,8 +97,8 @@ pub fn draw_clip_list_panel(
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new("▸")
-                            .font(FontId::monospace(11.0))
+                        RichText::new("▶")
+                            .font(FontId::monospace(10.0))
                             .color(Color32::from_rgb(215, 224, 238))
                             .strong(),
                     )
@@ -179,7 +180,7 @@ pub fn draw_clip_list_panel(
                 sel_lbl
             )
         } else {
-            "Copy Selection to Clip List (F9) • Select multiple tracks (drag vertically or ✓ checkboxes) to sum them!".to_string()
+            "Copy Selection to Clip List (F9) • Select multiple tracks (drag vertically or check track boxes) to sum them!".to_string()
         };
         if ui.add(sel_btn).on_hover_text(sel_tip).clicked() {
             actions.push(ClipListAction::CopySelectionToClipList);
@@ -210,7 +211,7 @@ pub fn draw_clip_list_panel(
         let play_btn = if is_preview_playing { "■ Stop" } else { "▶ Play" };
         if ui
             .add_enabled(sel_id.is_some() || is_preview_playing, egui::Button::new(play_btn).small())
-            .on_hover_text("Play/Stop Clip from Clip List (⌥Space / Double-click)")
+            .on_hover_text(format!("Play/Stop Clip from Clip List ({}Space / Double-click)", MOD_ALT))
             .clicked()
         {
             if is_preview_playing {
@@ -221,7 +222,7 @@ pub fn draw_clip_list_panel(
         }
 
         if ui
-            .add_enabled(sel_id.is_some(), egui::Button::new("↳ Insert").small())
+            .add_enabled(sel_id.is_some(), egui::Button::new("→ Insert").small())
             .on_hover_text("Insert selected clip at Playhead on focused track")
             .clicked()
         {
@@ -255,9 +256,12 @@ pub fn draw_clip_list_panel(
         if ui
             .add_enabled(sel_id.is_some() || multi_clips, exp_btn)
             .on_hover_text(if multi_clips {
-                "Bulk export all selected clips to a folder using their exact Clip List names (F12)"
+                "Bulk export all selected clips to a folder using their exact Clip List names (F12)".to_string()
             } else {
-                "Save As WAV/MP3 from Clip List (F12) • Use ✓ or ⌘/Ctrl+Click to select multiple clips for bulk export"
+                format!(
+                    "Save As WAV/MP3 from Clip List (F12) • Use checkboxes or {}Click to select multiple clips for bulk export",
+                    MOD_PRIMARY
+                )
             })
             .clicked()
         {
@@ -370,28 +374,26 @@ pub fn draw_clip_list_panel(
                         } else {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                // One-click multi-select checkbox for fast bulk export!
-                                let chk_btn = egui::Button::new(
-                                    RichText::new(if is_multi_sel { "✓" } else { " " })
-                                        .font(FontId::monospace(9.0))
-                                        .color(if is_multi_sel {
-                                            Color32::BLACK
-                                        } else {
-                                            Color32::from_rgb(130, 140, 155)
-                                        })
-                                        .strong(),
-                                )
-                                .fill(if is_multi_sel {
-                                    Color32::from_rgb(52, 211, 153)
-                                } else {
-                                    Color32::from_rgb(26, 31, 40)
-                                })
-                                .min_size(egui::Vec2::new(15.0, 15.0));
-                                if ui
+                                // One-click multi-select checkbox for fast bulk export (crisp vector checkmark — zero missing glyphs!)
+                                let chk_btn = egui::Button::new("")
+                                    .fill(if is_multi_sel {
+                                        Color32::from_rgb(52, 211, 153)
+                                    } else {
+                                        Color32::from_rgb(26, 31, 40)
+                                    })
+                                    .min_size(egui::Vec2::new(15.0, 15.0));
+                                let chk_resp = ui
                                     .add(chk_btn)
-                                    .on_hover_text("Toggle clip selection for bulk export")
-                                    .clicked()
-                                {
+                                    .on_hover_text("Toggle clip selection for bulk export");
+                                if is_multi_sel {
+                                    let r = chk_resp.rect;
+                                    let p1 = egui::Pos2::new(r.left() + r.width() * 0.22, r.top() + r.height() * 0.54);
+                                    let p2 = egui::Pos2::new(r.left() + r.width() * 0.44, r.top() + r.height() * 0.76);
+                                    let p3 = egui::Pos2::new(r.left() + r.width() * 0.80, r.top() + r.height() * 0.26);
+                                    ui.painter().line_segment([p1, p2], Stroke::new(1.8_f32, Color32::BLACK));
+                                    ui.painter().line_segment([p2, p3], Stroke::new(1.8_f32, Color32::BLACK));
+                                }
+                                if chk_resp.clicked() {
                                     chk_toggled = true;
                                 }
 
@@ -423,11 +425,15 @@ pub fn draw_clip_list_panel(
                         }
                     });
 
-                let interact = ui.interact(
-                    frame_resp.response.rect,
-                    ui.id().with(("cliplist_row", id)),
-                    egui::Sense::click_and_drag(),
-                );
+                let interact = ui
+                    .interact(
+                        frame_resp.response.rect,
+                        ui.id().with(("cliplist_row", id)),
+                        egui::Sense::click_and_drag(),
+                    )
+                    .on_hover_text(
+                        "Double-click: Preview • Drag onto Tracks / STEREO OUT • Drag outside window to drop WAV into Jutel, Logic, Sound Forge, Finder/Explorer",
+                    );
 
                 if chk_toggled {
                     state.toggle(id);
@@ -464,19 +470,22 @@ pub fn draw_clip_list_panel(
                 }
 
                 interact.context_menu(|ui| {
-                    if ui.button("▶ Play Preview (⌥Space)").clicked() {
+                    if ui
+                        .button(format!("▶ Play Preview ({}Space)", MOD_ALT))
+                        .clicked()
+                    {
                         actions.push(ClipListAction::PlayClip(id));
                         ui.close_menu();
                     }
-                    if ui.button("↳ Insert at Playhead").clicked() {
+                    if ui.button("→ Insert at Playhead").clicked() {
                         actions.push(ClipListAction::InsertClipOnFocusedTrack(id));
                         ui.close_menu();
                     }
-                    if ui.button("↳ Insert at Track Beginning (00:00:00.00)").clicked() {
+                    if ui.button("→ Insert at Track Beginning (00:00:00.00)").clicked() {
                         actions.push(ClipListAction::InsertClipAtTrackBeginning(id));
                         ui.close_menu();
                     }
-                    if ui.button("↳ Append to Track End").clicked() {
+                    if ui.button("→ Append to Track End").clicked() {
                         actions.push(ClipListAction::AppendClipToFocusedTrack(id));
                         ui.close_menu();
                     }

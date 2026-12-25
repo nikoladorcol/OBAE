@@ -10,37 +10,37 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Transport & Recording",
         &[
             ("Space", "Play / Stop (or Roll Record when R or T is Armed)"),
-            ("↩ (Return)", "Alternate Playhead: Start Marker ↔ 00:00:00 00"),
+            ("Return", "Alternate Playhead: Start Marker ↔ 00:00:00 00"),
             ("P  /  Esc", "Pause  /  Stop & Disarm (Space also Stops)"),
             ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
             ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
-            ("⌥R", "Arm / Disarm Focused Track"),
+            ("Opt+R  /  Opt+M  /  Opt+S", "Arm  /  Mute  /  Solo Focused Track"),
             ("L  /  B / N", "Loop Playback (incl. Scrub)  /  Scrub -0.5× / +0.5×"),
             ("`  (Backtick)", "Toggle Follow Playhead (Catch / Scroll in Play)"),
-            ("⌘G", "Go to Timecode..."),
+            ("Cmd+G", "Go to Timecode..."),
         ],
     ),
     (
         "Broadcast Auditioning",
         &[
             ("1 / 2 / 3 / 4", "Play Selection / Over Selection / Before / After"),
-            ("5 / 6  /  ⌘J", "Play Start of Sel / Play End of Sel / Audition Jump"),
-            ("F5 / F6  (or ⌘] / ⌘[)", "Audition Length T: +0.5s / -0.5s"),
+            ("5 / 6  /  Cmd+J", "Play Start of Sel / Play End of Sel / Audition Jump"),
+            ("F5 / F6  (or Cmd+] / Cmd+[)", "Audition Length T: +0.5s / -0.5s"),
         ],
     ),
     (
         "Cursors, Markers & Navigation",
         &[
             ("← / →", "Nudge Playhead 1 frame (24 ms, or 1 ms zoomed in)"),
-            ("⇧← / ⇧→", "Fast Nudge Playhead Left / Right (±0.50 s)"),
-            ("⌥↩ (or [)  /  ⌘↩ (or ])", "Move Start / End Cursor to Playhead"),
-            ("⌥← / ⌥→", "Nudge Start Cursor Left / Right (1 frame)"),
-            ("⌘← / ⌘→", "Nudge End Cursor Left / Right (1 frame)"),
-            ("⇧⌘← / ⇧⌘→  (or ⇧Home / ⇧End)", "Jump Playhead to Start / End Cursor"),
+            ("Shift+← / Shift+→", "Fast Nudge Playhead Left / Right (±0.50 s)"),
+            ("Opt+Return (or [)  /  Cmd+Return (or ])", "Move Start / End Cursor to Playhead"),
+            ("Opt+← / Opt+→", "Nudge Start Cursor Left / Right (1 frame)"),
+            ("Cmd+← / Cmd+→", "Nudge End Cursor Left / Right (1 frame)"),
+            ("Shift+Cmd+← / →  (or Shift+Home / End)", "Jump Playhead to Start / End Cursor"),
             ("Home / End", "Jump Playhead to Project Beginning / End"),
-            ("⇧⌥← / ⇧⌥→  (or ⇧PgUp / ⇧PgDn)", "Jump Playhead to Previous / Next Clip"),
+            ("Shift+Opt+← / →  (or Shift+PgUp / PgDn)", "Jump Playhead to Previous / Next Clip"),
             ("M  /  J / K", "Drop Live Marker  /  Previous Marker  /  Next Marker"),
-            ("↑ / ↓  (⇧↑ / ⇧↓)", "Horizontal Zoom In / Out — Coarse (Fine)"),
+            ("↑ / ↓  (Shift+↑ / Shift+↓)", "Horizontal Zoom In / Out — Coarse (Fine)"),
             ("X", "Toggle Waveform Zoom 1× (Default, -9 dB ref) ↔ 2×"),
         ],
     ),
@@ -48,45 +48,46 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Editing, Clips & Automation",
         &[
             ("S", "Split Clip(s) at Playhead (syncs Clip Groups)"),
-            ("⌫ (or ⌘⌫)", "Ripple Delete Selection (with micro-crossfade)"),
-            ("⌘E  /  ⌘T", "Erase to Silence  /  Crop Both"),
-            ("⌘X  /  ⌘C  /  ⌘V", "Cut  /  Copy  /  Paste at Playhead"),
-            ("⌘Z  /  ⇧⌘Z", "Undo  /  Redo (up to 100 levels)"),
-            ("⌘A  /  ⇧A", "Select All on Track  /  Select Current Clip"),
-            ("⌘1 .. ⌘5", "Insert Silence at Playhead (0.2 / 0.5 / 1 / 5 / 10 s)"),
-            ("+ / -  (or ⌘↑ / ⌘↓)", "Selection Gain +1 dB / -1 dB (4-point automation)"),
+            ("Delete (or Cmd+Delete)", "Ripple Delete Selection (with micro-crossfade)"),
+            ("Cmd+E  /  Cmd+T", "Erase to Silence  /  Crop Both"),
+            ("Cmd+X  /  Cmd+C  /  Cmd+V", "Cut  /  Copy  /  Paste at Playhead (Audio or Automation)"),
+            ("Cmd+Z  /  Shift+Cmd+Z", "Undo  /  Redo (up to 100 levels)"),
+            ("Cmd+A  /  Shift+A", "Select All on Track  /  Select Current Clip"),
+            ("Cmd+1 .. Cmd+5", "Insert Silence at Playhead (0.2 / 0.5 / 1 / 5 / 10 s)"),
+            ("+ / -  (or Cmd+↑ / Cmd+↓)", "Selection Gain +1 dB / -1 dB (4-point automation)"),
             ("I  /  O", "Fade In  /  Fade Out on Selection"),
             ("Q", "Open Peak Normalize Dialog"),
-            ("Double-Click / ⌥Click", "Add / Delete Volume Automation Dot (Playhead keeps rolling in Play)"),
-            ("⌃Click (on automation dot)", "Instantly Reset Volume Automation Dot to 0.0 dB"),
-            ("⌥M", "Mute / Unmute Selected Clip (or Clip Group)"),
+            ("Double-Click / Opt+Click", "Add Dot ON Existing Line / Delete Automation Dot"),
+            ("Ctrl+Click (on automation dot)", "Instantly Reset Volume Automation Dot to 0.0 dB"),
+            ("Cmd+M", "Mute / Unmute Selected Clip (or Clip Group)"),
             ("FX Button (in clip header)", "Open Per-Clip Processing (Pan, EQ, CMP, DLY, RVB)"),
             ("Drag Clip Bottom Corners", "Non-destructive Clip Trim / Shrink-Resize (Start & End)"),
-            ("⌘ + Drag (in waveform)", "Marquee Multi-Select Automation Dots (⌫ to delete)"),
-            ("⇧ + Drag (on clip)", "Move Clip across tracks with LOCKED horizontal time position"),
-            ("⌥ + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
-            ("⌥ + Click (on clips)", "Multi-select clips across tracks → Group / Synced Move & Delete"),
-            ("Right-Click Clip / Marker", "Clip FX, Reverse to Clip List, L/R Mono Override, Groups, Delete Markers"),
+            ("Cmd + Drag (in waveform)", "Marquee Select Automation Dots (Cmd+C Copy / Right-Click Paste / Delete)"),
+            ("Shift + Drag (on clip)", "Move Clip across tracks with LOCKED horizontal time position"),
+            ("Opt + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
+            ("Opt + Click (on clips)", "Multi-select clips across tracks → Group / Synced Move & Delete"),
+            ("Right-Click Clip / Marker / Track", "Paste Automation, Clip FX, Reverse, L/R Mono Override, Groups, Delete Markers"),
             ("Drop File / Clip on STEREO OUT", "Create New Track & place audio at exact drop position"),
+            ("Drag Clip Outside Window", "Export & Drag-Drop WAV directly into Jutel, Logic, Sound Forge, Finder"),
             ("Exit Modal: S / D / C", "Keyboard select Save / Don't Save / Cancel on unsaved quit"),
-            ("⌘ + ⇧ + Drag (on clip)", "Shift Whole Track horizontally"),
+            ("Cmd + Shift + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
             ("Drag Clip Top Corners / Fade Line", "Drag Clip Fade In/Out  /  Drag Up-Down to Bend Curve"),
             ("Double-Click VOL / PAN / OUT", "Reset Track Volume, Pan (Center), or Stereo Out to 0"),
-            ("Drag Divider / ⌥ + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
+            ("Drag Divider / Opt + Scroll", "Resize / Zoom Track Height (Double-click = Fit)"),
         ],
     ),
     (
         "Tracks, Clip List & Project",
         &[
-            ("⌥1 .. ⌥6", "Focus Track 1..6"),
-            ("⇧0  /  ⇧1 .. ⇧6", "Sync All Tracks  /  Toggle Sync on Track 1..6"),
-            ("F8 (or ⌘K)  /  ⌘M", "Snap On/Off  /  Mute Focused Track"),
-            ("F9 (or ⇧⌘C)", "Copy Selection (or Sum Selected Tracks) → Clip List"),
-            ("⇧F9 (or ⌥⌘C)", "Copy Inverted Selection → Clip List"),
-            ("F11 (or ⌘I)  /  F12 (or ⇧⌘E)", "Import to Clip List  /  Export from Clip List"),
-            ("F2  /  ⌥Space", "Rename Selected Clip  /  Play-Stop Clip List Preview"),
-            ("⌘N  /  ⌘O  /  ⌘S", "New Project  /  Open .tdaw/.obae Project  /  Save Project"),
+            ("Opt+1 .. Opt+6", "Focus Track 1..6"),
+            ("Shift+0  /  Shift+1 .. Shift+6", "Sync All Tracks  /  Toggle Sync on Track 1..6"),
+            ("F8 (or Cmd+K)  /  Opt+M  /  Opt+S", "Snap On/Off  /  Mute Track  /  Solo Track"),
+            ("F9 (or Shift+Cmd+C)", "Copy Selection (or Sum Selected Tracks) → Clip List"),
+            ("Shift+F9 (or Opt+Cmd+C)", "Copy Inverted Selection → Clip List"),
+            ("F11 (or Cmd+I)  /  F12 (or Shift+Cmd+E)", "Import to Clip List  /  Export from Clip List"),
+            ("F2  /  Opt+Space", "Rename Selected Clip  /  Play-Stop Clip List Preview"),
+            ("Cmd+N  /  Cmd+O  /  Cmd+S", "New Project  /  Open .tdaw/.obae Project  /  Save Project"),
             ("F1", "Show / Hide Keyboard Shortcuts"),
         ],
     ),
@@ -102,7 +103,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("P  /  Esc", "Pause  /  Stop & Disarm (Space also Stops)"),
             ("R  →  Space", "Arm Record at Playhead, then press Space to roll"),
             ("T  →  Space", "Arm Record from Next Marker (pre-roll punch-in), then Space"),
-            ("Alt+R", "Arm / Disarm Focused Track"),
+            ("Alt+R  /  Alt+M  /  Alt+S", "Arm  /  Mute  /  Solo Focused Track"),
             ("L  /  B / N", "Loop Playback (incl. Scrub)  /  Scrub -0.5× / +0.5×"),
             ("`  (Backtick)", "Toggle Follow Playhead (Catch / Scroll in Play)"),
             ("Ctrl+G", "Go to Timecode..."),
@@ -138,24 +139,25 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("S", "Split Clip(s) at Playhead (syncs Clip Groups)"),
             ("Backspace / Delete", "Ripple Delete Selection (with micro-crossfade)"),
             ("Ctrl+E  /  Ctrl+T", "Erase to Silence  /  Crop Both"),
-            ("Ctrl+X  /  Ctrl+C  /  Ctrl+V", "Cut  /  Copy  /  Paste at Playhead"),
+            ("Ctrl+X  /  Ctrl+C  /  Ctrl+V", "Cut  /  Copy  /  Paste at Playhead (Audio or Automation)"),
             ("Ctrl+Z  /  Shift+Ctrl+Z", "Undo  /  Redo (up to 100 levels)"),
             ("Ctrl+A  /  Shift+A", "Select All on Track  /  Select Current Clip"),
             ("Ctrl+1 .. Ctrl+5", "Insert Silence at Playhead (0.2 / 0.5 / 1 / 5 / 10 s)"),
             ("+ / -  (or Ctrl+↑ / Ctrl+↓)", "Selection Gain +1 dB / -1 dB (4-point automation)"),
             ("I  /  O", "Fade In  /  Fade Out on Selection"),
             ("Q", "Open Peak Normalize Dialog"),
-            ("Double-Click / Alt+Click", "Add / Delete Volume Automation Dot (Playhead keeps rolling in Play)"),
+            ("Double-Click / Alt+Click", "Add Dot ON Existing Line / Delete Automation Dot"),
             ("Ctrl+Click (on automation dot)", "Instantly Reset Volume Automation Dot to 0.0 dB"),
-            ("Alt+M", "Mute / Unmute Selected Clip (or Clip Group)"),
+            ("Ctrl+M", "Mute / Unmute Selected Clip (or Clip Group)"),
             ("FX Button (in clip header)", "Open Per-Clip Processing (Pan, EQ, CMP, DLY, RVB)"),
             ("Drag Clip Bottom Corners", "Non-destructive Clip Trim / Shrink-Resize (Start & End)"),
-            ("Ctrl + Drag (in waveform)", "Marquee Multi-Select Automation Dots (Backspace to delete)"),
+            ("Ctrl + Drag (in waveform)", "Marquee Select Automation Dots (Ctrl+C Copy / Right-Click Paste / Del)"),
             ("Shift + Drag (on clip)", "Move Clip across tracks with LOCKED horizontal time position"),
             ("Alt + Drag (on clip)", "Duplicate Clip (or Clip Group) and drag anywhere"),
             ("Alt + Click (on clips)", "Multi-select clips across tracks → Group / Synced Move & Delete"),
             ("Right-Click Clip / Marker", "Clip FX, Reverse to Clip List, L/R Mono Override, Groups, Delete Markers"),
             ("Drop File / Clip on STEREO OUT", "Create New Track & place audio at exact drop position"),
+            ("Drag Clip Outside Window", "Export & Drag-Drop WAV directly into Jutel, Logic, Sound Forge, Finder"),
             ("Exit Modal: S / D / C", "Keyboard select Save / Don't Save / Cancel on unsaved quit"),
             ("Ctrl + Shift + Drag (on clip)", "Shift Whole Track horizontally"),
             ("Click Clip Header", "Select Clip (or instant-slice if inside selection!)"),
@@ -169,7 +171,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Alt+1 .. Alt+6", "Focus Track 1..6"),
             ("Shift+0  /  Shift+1 .. Shift+6", "Sync All Tracks  /  Toggle Sync on Track 1..6"),
-            ("F8 (or Ctrl+K)  /  Ctrl+M", "Snap On/Off  /  Mute Focused Track"),
+            ("F8 (or Ctrl+K)  /  Alt+M  /  Alt+S", "Snap On/Off  /  Mute Track  /  Solo Track"),
             ("F9 (or Shift+Ctrl+C)", "Copy Selection (or Sum Selected Tracks) → Clip List"),
             ("Shift+F9 (or Alt+Ctrl+C)", "Copy Inverted Selection → Clip List"),
             ("F11 (or Ctrl+I)  /  F12 (or Shift+Ctrl+E)", "Import to Clip List  /  Export from Clip List"),
@@ -344,13 +346,13 @@ fn guide_tip(ui: &mut Ui, text: &str) {
 
 pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &mut usize) {
     let is_mac = cfg!(target_os = "macos");
-    let cmd = if is_mac { "⌘" } else { "Ctrl+" };
-    let opt = if is_mac { "⌥" } else { "Alt+" };
-    let shf = if is_mac { "⇧" } else { "Shift+" };
-    let ret = if is_mac { "↩" } else { "Enter" };
-    let del = if is_mac { "⌫" } else { "Backspace/Del" };
-    let start_key = if is_mac { "⌥↩" } else { "Ctrl+Enter" };
-    let end_key = if is_mac { "⌘↩" } else { "Alt+Enter" };
+    let cmd = if is_mac { "Cmd+" } else { "Ctrl+" };
+    let opt = if is_mac { "Opt+" } else { "Alt+" };
+    let shf = "Shift+";
+    let ret = if is_mac { "Return" } else { "Enter" };
+    let del = if is_mac { "Delete" } else { "Del" };
+    let start_key = if is_mac { "Opt+Return" } else { "Ctrl+Enter" };
+    let end_key = if is_mac { "Cmd+Return" } else { "Alt+Enter" };
 
     egui::Window::new("TinyDAW  •  User Guide")
         .open(open)
@@ -437,7 +439,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "Track Headers & STEREO OUT Strip (Left):",
-                                    "Per-track multi-select checkbox (✓), inline track rename (double-click), EQ / CMP / SLM row, R/M/S/SYNC toggles, MO/ST & Input / PC Loopback selector, volume fader, and RVB (Reverb) / DLY (Delay) buttons below the fader. Fixed STEREO OUT master bus sits bottom-left with Master Volume, EQ, Comp, and Broadcast Limiter.",
+                                    "Per-track multi-select checkbox, inline track rename (double-click), EQ / CMP / SLM row, R/M/S/SYNC toggles, MO/ST & Input / PC Loopback selector, volume fader, and RVB (Reverb) / DLY (Delay) buttons below the fader. Fixed STEREO OUT master bus sits bottom-left with Master Volume, EQ, Comp, and Broadcast Limiter.",
                                 );
                                 guide_bullet(
                                     ui,
@@ -641,7 +643,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_bullet(
                                     ui,
                                     "Workspace Controls:",
-                                    "Double-click any Track VOL or STEREO OUT slider/readout to reset to 0.0 dB. Click ▾/▸ on STEREO OUT to minimize it to a single row, and click ▸ on the Clip List header to hide it to the right edge (click ◂ CLIPS to reopen).",
+                                    "Double-click any Track VOL or STEREO OUT slider/readout to reset to 0.0 dB. Click ▼/▶ on STEREO OUT to minimize it to a single row, and click ▶ on the Clip List header to hide it to the right edge (click ◀ CLIPS to reopen).",
                                 );
                                 guide_h2(ui, "Fast Broadcast Edits");
                                 guide_bullet(
@@ -788,7 +790,7 @@ pub fn draw_user_guide_window(ctx: &Context, open: &mut bool, active_section: &m
                                 guide_h2(ui, "Single & Bulk Export (F12)");
                                 guide_p(
                                     ui,
-                                    "Export WAV (16/24-bit PCM or 32-bit float at 44.1/48/96 kHz), MP3 (128–320 kbps CBR), plus AIFF/M4A/CAF on macOS. Select multiple clips via ✓ checkboxes or All to Bulk Export every clip into one folder using its exact Clip List name.",
+                                    "Export WAV (16/24-bit PCM or 32-bit float at 44.1/48/96 kHz), MP3 (128–320 kbps CBR), plus AIFF/M4A/CAF on macOS. Select multiple clips via checkboxes or All to Bulk Export every clip into one folder using its exact Clip List name.",
                                 );
                                 guide_h2(ui, "Automatic Clip List Backup (File → Clip List Backup)");
                                 guide_p(
