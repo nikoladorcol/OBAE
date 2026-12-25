@@ -67,6 +67,7 @@ pub enum QepShortcut {
     ZoomOutCoarse,
     ZoomInFine,
     ZoomOutFine,
+    ToggleWaveformZoom,   // X: toggle visual waveform zoom between 1x (-9 dB ref) and 2x
     ToggleFollowPlayhead, // ` (Backtick): Logic-style Catch / Follow Playhead toggle
 
     // Markers
@@ -364,6 +365,7 @@ pub fn collect_shortcuts(ctx: &Context) -> Vec<QepShortcut> {
                 Key::Escape if no_mod => Some(QepShortcut::StopOrDisarm),
                 Key::S if no_mod => Some(QepShortcut::SplitClipAtPlayhead),
                 Key::L if no_mod => Some(QepShortcut::LoopToggle),
+                Key::X if no_mod => Some(QepShortcut::ToggleWaveformZoom),
                 Key::B if no_mod => Some(QepShortcut::ScrubDecrease),
                 Key::N if no_mod => Some(QepShortcut::ScrubIncrease),
                 Key::M if alt_only => Some(QepShortcut::MuteSelectedClips),

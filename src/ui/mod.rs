@@ -1947,7 +1947,11 @@ impl ObaeApp {
                 self.project.sel_start = self.project.sel_start.saturating_sub(frame_step);
             }
             QepShortcut::StartCursorNextFrame => {
-                self.project.sel_start = self.project.sel_start.saturating_add(frame_step);
+                self.project.sel_start = self
+                    .project
+                    .sel_start
+                    .saturating_add(frame_step)
+                    .min(self.project.sel_end);
             }
             QepShortcut::StartCursorToPlay => {
                 self.project.sel_start = self.project.playhead;
@@ -1961,7 +1965,11 @@ impl ObaeApp {
             }
 
             QepShortcut::EndCursorPrevFrame => {
-                self.project.sel_end = self.project.sel_end.saturating_sub(frame_step);
+                self.project.sel_end = self
+                    .project
+                    .sel_end
+                    .saturating_sub(frame_step)
+                    .max(self.project.sel_start);
             }
             QepShortcut::EndCursorNextFrame => {
                 self.project.sel_end = self.project.sel_end.saturating_add(frame_step);
@@ -1989,6 +1997,15 @@ impl ObaeApp {
             }
             QepShortcut::ZoomOutFine => {
                 self.timeline.zoom_around(self.project.playhead, 1.18, vp_w);
+            }
+            QepShortcut::ToggleWaveformZoom => {
+                if (self.timeline.vertical_zoom - 1.0).abs() < 0.05 {
+                    self.timeline.vertical_zoom = 2.0;
+                    self.set_status("Waveform Zoom: 2x");
+                } else {
+                    self.timeline.vertical_zoom = 1.0;
+                    self.set_status("Waveform Zoom: 1x (-9 dB ref visible)");
+                }
             }
             QepShortcut::ToggleFollowPlayhead => {
                 self.toggle_follow_playhead();
@@ -3345,7 +3362,7 @@ impl eframe::App for ObaeApp {
                             let vz_lbl = format!("Wave {}x", self.timeline.vertical_zoom as i32);
                             if ui
                                 .small_button(vz_lbl)
-                                .on_hover_text("Visual waveform gain zoom (1x / 2x / 4x — does not change audio volume)")
+                                .on_hover_text("Visual waveform zoom (Shortcut: X toggles 1x/2x; click cycles 1x / 2x / 4x — does not change audio volume)")
                                 .clicked()
                             {
                                 self.timeline.vertical_zoom = match self.timeline.vertical_zoom as i32 {
@@ -3554,6 +3571,20 @@ impl eframe::App for ObaeApp {
                             self.sync_graph();
                             self.set_status(format!(
                                 "Inserted '{}' on Track {}",
+                                it.name,
+                                t + 1
+                            ));
+                        }
+                    }
+                    ClipListAction::InsertClipAtTrackBeginning(id) => {
+                        if let Some(it) = self.project.clip_list.iter().find(|c| c.id == id).cloned()
+                        {
+                            let t = self.project.focused_track;
+                            self.project
+                                .insert_buffer_on_track(t, 0, it.buffer, it.name.clone());
+                            self.sync_graph();
+                            self.set_status(format!(
+                                "Inserted '{}' at Track {} beginning (00:00:00.00)",
                                 it.name,
                                 t + 1
                             ));

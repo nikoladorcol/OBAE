@@ -552,10 +552,13 @@ impl TrackReverbDsp {
             acc_r = self.ap_r[i].process(acc_r);
         }
 
-        let wet_l = (acc_l * 0.78 + acc_r * 0.22).clamp(-4.0, 4.0);
-        let wet_r = (acc_r * 0.78 + acc_l * 0.22).clamp(-4.0, 4.0);
+        // Calibrated studio wet level (~unity with dry) + smooth quadratic perceptual taper
+        // so 1%..30% gives gentle, controllable room ambiance instead of overpowering at 3%!
+        let wet_l = ((acc_l * 0.78 + acc_r * 0.22) * 0.30).clamp(-4.0, 4.0);
+        let wet_r = ((acc_r * 0.78 + acc_l * 0.22) * 0.30).clamp(-4.0, 4.0);
 
-        let wet = (cfg.mix as f64).clamp(0.0, 1.0);
+        let m = (cfg.mix as f64).clamp(0.0, 1.0);
+        let wet = m * m;
         let dry = 1.0 - wet;
         (l * dry + wet_l * wet, r * dry + wet_r * wet)
     }
@@ -679,7 +682,9 @@ impl TrackDelayDsp {
             self.write_idx = 0;
         }
 
-        let wet = (cfg.mix as f64).clamp(0.0, 1.0);
+        // Smooth quadratic perceptual Wet/Dry taper for fine low-mix broadcast control
+        let m = (cfg.mix as f64).clamp(0.0, 1.0);
+        let wet = m * m;
         let dry = 1.0 - wet;
         (l * dry + tap_l * wet, r * dry + tap_r * wet)
     }

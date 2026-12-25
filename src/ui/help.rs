@@ -41,6 +41,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("⇧⌥← / ⇧⌥→  (or ⇧PgUp / ⇧PgDn)", "Jump Playhead to Previous / Next Clip"),
             ("M  /  J / K", "Drop Live Marker  /  Previous Marker  /  Next Marker"),
             ("↑ / ↓  (⇧↑ / ⇧↓)", "Horizontal Zoom In / Out — Coarse (Fine)"),
+            ("X", "Toggle Waveform Zoom 1× (Default, -9 dB ref) ↔ 2×"),
         ],
     ),
     (
@@ -128,6 +129,7 @@ const SHORTCUT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Shift+Alt+← / →  (or Shift+PgUp / PgDn)", "Jump Playhead to Previous / Next Clip"),
             ("M  /  J / K", "Drop Live Marker  /  Previous Marker  /  Next Marker"),
             ("↑ / ↓  (Shift+↑ / Shift+↓)", "Horizontal Zoom In / Out — Coarse (Fine)"),
+            ("X", "Toggle Waveform Zoom 1× (Default, -9 dB ref) ↔ 2×"),
         ],
     ),
     (

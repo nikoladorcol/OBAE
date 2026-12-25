@@ -10,6 +10,7 @@ pub enum ClipListAction {
     PlayClip(u64),
     StopClipPreview,
     InsertClipOnFocusedTrack(u64),
+    InsertClipAtTrackBeginning(u64),
     AppendClipToFocusedTrack(u64),
     RemoveClip(u64),
     RemoveSelectedClips(Vec<u64>),
@@ -469,6 +470,10 @@ pub fn draw_clip_list_panel(
                     }
                     if ui.button("↳ Insert at Playhead").clicked() {
                         actions.push(ClipListAction::InsertClipOnFocusedTrack(id));
+                        ui.close_menu();
+                    }
+                    if ui.button("↳ Insert at Track Beginning (00:00:00.00)").clicked() {
+                        actions.push(ClipListAction::InsertClipAtTrackBeginning(id));
                         ui.close_menu();
                     }
                     if ui.button("↳ Append to Track End").clicked() {

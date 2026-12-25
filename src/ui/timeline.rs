@@ -449,6 +449,47 @@ impl TimelineState {
 }
 
 #[inline]
+fn snap_near_track_start(sample: u64, sample_rate: u32) -> u64 {
+    let threshold = ((sample_rate.max(1) as f64) * 0.2).round() as u64;
+    if sample <= threshold {
+        0
+    } else {
+        sample
+    }
+}
+
+/// Draw a subtle semi-transparent dashed horizontal center symmetry axis (`simetrala`)
+/// across the middle of the track & right through the middle of clip waveforms.
+fn draw_dashed_center_axis(
+    p: &egui::Painter,
+    left: f32,
+    right: f32,
+    mid_y: f32,
+    clips: &[(u64, Rect, Rect, u64, u64)],
+) {
+    const DASH: f32 = 6.0;
+    const GAP: f32 = 5.0;
+    const STEP: f32 = DASH + GAP;
+
+    let empty_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(150, 168, 195, 58));
+    let wave_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(14, 20, 30, 138));
+
+    let mut x = left;
+    while x < right {
+        let x_end = (x + DASH).min(right);
+        let seg_mid = 0.5 * (x + x_end);
+        let over_clip = clips
+            .iter()
+            .any(|(_, _, clip_r, _, _)| seg_mid >= clip_r.left() && seg_mid <= clip_r.right());
+        p.line_segment(
+            [Pos2::new(x, mid_y), Pos2::new(x_end, mid_y)],
+            if over_clip { wave_stroke } else { empty_stroke },
+        );
+        x += STEP;
+    }
+}
+
+#[inline]
 fn db_to_y(db: f32, rect: Rect) -> f32 {
     let top = rect.top() + 18.0; // leave 16px clip header bar
     let bottom = rect.bottom() - 4.0;
@@ -942,7 +983,13 @@ pub fn draw_timeline(
                 if all_tracks_wave_rect.contains(ptr) {
                     let t_idx = track_at_y(ptr.y);
                     let (ty0, ty1) = track_y_bounds[t_idx];
-                    let drop_sample = state.x_to_sample(ptr.x, wave_left);
+                    let drop_sample = snap_near_track_start(
+                        state.x_to_sample(ptr.x, wave_left),
+                        project.sample_rate,
+                    );
+                    let marker_x = state
+                        .sample_to_x(drop_sample, wave_left)
+                        .clamp(wave_left, all_tracks_wave_rect.right());
                     let lane_rect = Rect::from_min_max(
                         Pos2::new(wave_left, ty0),
                         Pos2::new(wave_left + wave_w, ty1),
@@ -1013,8 +1060,10 @@ pub fn draw_timeline(
                                     s0,
                                     s1,
                                 );
-                                let yt = mid_y - pk.max.clamp(-1.0, 1.0) * half_h;
-                                let yb = (mid_y - pk.min.clamp(-1.0, 1.0) * half_h).max(yt + 1.0);
+                                let env = pk.max.abs().max(pk.min.abs());
+                                let amp = (env * state.vertical_zoom).clamp(0.0, 1.0);
+                                let yt = mid_y - amp * half_h;
+                                let yb = (mid_y + amp * half_h).max(yt + 1.0);
                                 p.line_segment(
                                     [Pos2::new(px_f + 0.5, yt), Pos2::new(px_f + 0.5, yb)],
                                     w_stroke,
@@ -1041,11 +1090,11 @@ pub fn draw_timeline(
                         }
                     }
 
-                    // Crisp start insertion line at pointer
+                    // Crisp start insertion line at snapped drop position
                     p.line_segment(
                         [
-                            Pos2::new(ptr.x, lane_rect.top()),
-                            Pos2::new(ptr.x, lane_rect.bottom()),
+                            Pos2::new(marker_x, lane_rect.top()),
+                            Pos2::new(marker_x, lane_rect.bottom()),
                         ],
                         Stroke::new(2.0_f32, Color32::from_rgb(120, 220, 255)),
                     );
@@ -1098,7 +1147,10 @@ pub fn draw_timeline(
                 );
                 if state.show_stereo_out && bottom_strip_rect.contains(ptr) {
                     let drop_sample = if ptr.x >= wave_left {
-                        state.x_to_sample(ptr.x, wave_left)
+                        snap_near_track_start(
+                            state.x_to_sample(ptr.x, wave_left),
+                            project.sample_rate,
+                        )
                     } else {
                         0
                     };
@@ -1204,7 +1256,10 @@ pub fn draw_timeline(
                 )
                 .intersect(all_tracks_wave_rect);
                 let sample = if ptr.x >= wave_left {
-                    state.x_to_sample(ptr.x, wave_left)
+                    snap_near_track_start(
+                        state.x_to_sample(ptr.x, wave_left),
+                        project.sample_rate,
+                    )
                 } else {
                     0
                 };
@@ -1244,7 +1299,10 @@ pub fn draw_timeline(
                 );
             } else if state.show_stereo_out && stereo_out_full_rect.contains(ptr) {
                 let sample = if ptr.x >= wave_left {
-                    state.x_to_sample(ptr.x, wave_left)
+                    snap_near_track_start(
+                        state.x_to_sample(ptr.x, wave_left),
+                        project.sample_rate,
+                    )
                 } else {
                     0
                 };
@@ -1288,7 +1346,10 @@ pub fn draw_timeline(
             if all_tracks_full_rect.contains(ptr) {
                 let t_idx = track_at_y(ptr.y);
                 let sample = if ptr.x >= wave_left {
-                    state.x_to_sample(ptr.x, wave_left)
+                    snap_near_track_start(
+                        state.x_to_sample(ptr.x, wave_left),
+                        project.sample_rate,
+                    )
                 } else {
                     0
                 };
@@ -1299,7 +1360,10 @@ pub fn draw_timeline(
                 });
             } else if state.show_stereo_out && stereo_out_full_rect.contains(ptr) {
                 let sample = if ptr.x >= wave_left {
-                    state.x_to_sample(ptr.x, wave_left)
+                    snap_near_track_start(
+                        state.x_to_sample(ptr.x, wave_left),
+                        project.sample_rate,
+                    )
                 } else {
                     0
                 };
@@ -1524,11 +1588,11 @@ fn draw_time_ruler(
             match state.drag_mode {
                 DragMode::MoveStartCursor => {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                    project.sel_start = s;
+                    project.sel_start = s.min(project.sel_end);
                 }
                 DragMode::MoveEndCursor => {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                    project.sel_end = s;
+                    project.sel_end = s.max(project.sel_start);
                 }
                 DragMode::ScrubPlayhead if !is_recording => {
                     project.playhead = s;
@@ -2864,15 +2928,6 @@ fn draw_track_canvas(
     let mid_y = wave_area.center().y;
     let half_h = (wave_area.height() * 0.48).max(4.0);
 
-    // Center 0-amplitude horizontal axis line
-    p.line_segment(
-        [
-            Pos2::new(rect.left(), mid_y),
-            Pos2::new(rect.right(), mid_y),
-        ],
-        Stroke::new(1.0_f32, Color32::from_rgb(34, 41, 52)),
-    );
-
     // Selection highlight on ALL selected tracks (supports single-track & multi-track selection!)
     if is_selected {
         if let Some((s, e)) = project.selection_range() {
@@ -3169,10 +3224,9 @@ fn draw_track_canvas(
                     }
                 }
             } else {
-                // NORMAL / ZOOM-OUT: Exact raw min/max peak vertical bar per 1px column!
+                // Jutel QEP-style clean, solid, 100% symmetric peak envelope (ZERO smoothing, razor-sharp breaths & words!)
                 let px_start = cx0.floor() as i32;
                 let px_end = cx1.ceil() as i32;
-                let stroke = Stroke::new(1.0_f32, clip_wave_color);
 
                 for px_i in px_start..=px_end {
                     let px_f = px_i as f32;
@@ -3197,16 +3251,16 @@ fn draw_track_canvas(
                     let auto_g =
                         track.automation.gain_at(tl_mid) * track_vol * clip.gain_linear * fade_g * vzoom;
 
-                    let hi = (pk.max * auto_g).clamp(-1.0, 1.0);
-                    let lo = (pk.min * auto_g).clamp(-1.0, 1.0);
-                    let y_top = mid_y - hi * half_h;
-                    let mut y_bot = mid_y - lo * half_h;
-                    if (y_bot - y_top).abs() < 1.0 {
-                        y_bot = y_top + 1.0;
-                    }
-                    p.line_segment(
-                        [Pos2::new(px_f + 0.5, y_top), Pos2::new(px_f + 0.5, y_bot)],
-                        stroke,
+                    // Symmetric peak envelope: identical height above and below center line (mono & stereo!)
+                    let env = pk.max.abs().max(pk.min.abs());
+                    let amp = (env * auto_g).clamp(0.0, 1.0);
+                    let bar_half = (amp * half_h).max(0.5);
+                    let y_top = mid_y - bar_half;
+                    let y_bot = mid_y + bar_half;
+                    p.rect_filled(
+                        Rect::from_min_max(Pos2::new(px_f, y_top), Pos2::new(px_f + 1.0, y_bot)),
+                        Rounding::ZERO,
+                        clip_wave_color,
                     );
                 }
             }
@@ -3215,7 +3269,7 @@ fn draw_track_canvas(
         })
         .collect();
 
-    // Live Recording Waveform Overlay (real-time incoming audio, scaled cleanly by input_sr!)
+    // Live Recording Waveform Overlay (real-time symmetric incoming audio, scaled cleanly by input_sr!)
     if let Some(rec) = live_rec {
         if !rec.samples.is_empty() {
             let proj_sr_f = project.sample_rate.max(1) as f64;
@@ -3230,7 +3284,7 @@ fn draw_track_canvas(
                     Rounding::ZERO,
                     Color32::from_rgba_unmultiplied(210, 40, 40, 45),
                 );
-                let stroke = Stroke::new(1.0_f32, Color32::from_rgb(255, 225, 225));
+                let live_wave_col = Color32::from_rgb(255, 228, 228);
                 let scale_in = in_sr_f / proj_sr_f;
                 for px_i in (rx0.floor() as i32)..=(rx1.ceil() as i32) {
                     let px_f = px_i as f32;
@@ -3243,23 +3297,26 @@ fn draw_track_canvas(
                     if i1 <= i0 || i0 >= rec.samples.len() {
                         continue;
                     }
-                    let mut mn = 0.0_f32;
-                    let mut mx = 0.0_f32;
+                    let mut env = 0.0_f32;
                     for &s in &rec.samples[i0..i1] {
-                        mn = mn.min(s);
-                        mx = mx.max(s);
+                        env = env.max(s.abs());
                     }
-                    let y_top = mid_y - (mx * state.vertical_zoom).clamp(-1.0, 1.0) * half_h;
-                    let y_bot = (mid_y - (mn * state.vertical_zoom).clamp(-1.0, 1.0) * half_h)
-                        .max(y_top + 1.0);
-                    p.line_segment(
-                        [Pos2::new(px_f + 0.5, y_top), Pos2::new(px_f + 0.5, y_bot)],
-                        stroke,
+                    let bar_half = ((env * state.vertical_zoom).clamp(0.0, 1.0) * half_h).max(0.5);
+                    p.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(px_f, mid_y - bar_half),
+                            Pos2::new(px_f + 1.0, mid_y + bar_half),
+                        ),
+                        Rounding::ZERO,
+                        live_wave_col,
                     );
                 }
             }
         }
     }
+
+    // Transparent dashed horizontal center symmetry line (simetrala) across the middle of the waveform!
+    draw_dashed_center_axis(&p, rect.left(), rect.right(), mid_y, &clip_header_rects);
 
     // -------------------------------------------------------------------------
     // Logic-Style Per-Clip Fade In / Fade Out Corner Handles & Bendable Curves
@@ -3909,19 +3966,21 @@ fn draw_track_canvas(
             Color32::from_rgba_unmultiplied(90, 180, 240, 110),
         );
 
-        // -9 dBFS broadcast reference line (transparent yellow)
-        let y_minus9 = db_to_y(-9.0, rect);
-        p.line_segment(
-            [Pos2::new(rect.left(), y_minus9), Pos2::new(rect.right(), y_minus9)],
-            Stroke::new(0.85_f32, Color32::from_rgba_unmultiplied(245, 215, 55, 75)),
-        );
-        p.text(
-            Pos2::new(rect.right() - 4.0, y_minus9 + 1.0),
-            egui::Align2::RIGHT_TOP,
-            "-9 dB",
-            FontId::monospace(8.0),
-            Color32::from_rgba_unmultiplied(245, 215, 65, 130),
-        );
+        // -9 dBFS broadcast reference line (transparent yellow — shown ONLY at 1x waveform zoom!)
+        if state.vertical_zoom <= 1.01 {
+            let y_minus9 = db_to_y(-9.0, rect);
+            p.line_segment(
+                [Pos2::new(rect.left(), y_minus9), Pos2::new(rect.right(), y_minus9)],
+                Stroke::new(0.85_f32, Color32::from_rgba_unmultiplied(245, 215, 55, 75)),
+            );
+            p.text(
+                Pos2::new(rect.right() - 4.0, y_minus9 + 1.0),
+                egui::Align2::RIGHT_TOP,
+                "-9 dB",
+                FontId::monospace(8.0),
+                Color32::from_rgba_unmultiplied(245, 215, 65, 130),
+            );
+        }
 
         let auto_col = if is_focused {
             Color32::from_rgb(56, 190, 248)
@@ -5787,7 +5846,6 @@ fn draw_project_minimap(
             Color32::from_rgb(142, 156, 178)
         };
         let track_vol = db_to_linear(track.volume_db);
-        let stroke = Stroke::new(1.0_f32, wave_col);
 
         for c in &track.clips {
             let x0 = (rect.left() + (c.timeline_start as f64 / total) as f32 * map_w)
@@ -5832,11 +5890,17 @@ fn draw_project_minimap(
 
                 let tl_mid = (c_tl0 + c_tl1) / 2;
                 let g = track.automation.gain_at(tl_mid) * track_vol * c.gain_linear;
-                let hi = (pk.max * g).clamp(-1.0, 1.0);
-                let lo = (pk.min * g).clamp(-1.0, 1.0);
-                let y_top = mid_y - hi * half_h;
-                let y_bot = (mid_y - lo * half_h).max(y_top + 0.8);
-                p.line_segment([Pos2::new(px_f, y_top), Pos2::new(px_f, y_bot)], stroke);
+                let env = pk.max.abs().max(pk.min.abs());
+                let amp = (env * g * state.vertical_zoom).clamp(0.0, 1.0);
+                let bar_h = (amp * half_h).max(0.5);
+                p.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(px_f, mid_y - bar_h),
+                        Pos2::new(px_f + 1.0, mid_y + bar_h),
+                    ),
+                    Rounding::ZERO,
+                    wave_col,
+                );
             }
         }
 
@@ -6176,5 +6240,17 @@ mod follow_tests {
         // During playback, looping back before view_start snaps cleanly with 15% left margin
         st.follow_playhead_live(20_000, 1000.0, false);
         assert!((st.view_start_sample - 5_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_default_zoom_1x_and_snap_near_track_start() {
+        let st = TimelineState::default();
+        assert!((st.vertical_zoom - 1.0).abs() < 1e-6);
+
+        let sr = 48_000_u32;
+        assert_eq!(snap_near_track_start(0, sr), 0);
+        assert_eq!(snap_near_track_start(4_800, sr), 0); // 0.1 s -> snaps to 0
+        assert_eq!(snap_near_track_start(9_600, sr), 0); // 0.2 s -> snaps to 0
+        assert_eq!(snap_near_track_start(9_601, sr), 9_601); // > 0.2 s -> exact position
     }
 }

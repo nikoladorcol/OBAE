@@ -1266,7 +1266,9 @@ fn draw_rotary_wet_dry_knob(
         changed = true;
     } else if resp.dragged() {
         let dy = -resp.drag_delta().y;
-        *mix = (*mix + dy * 0.006).clamp(0.0, 1.0);
+        let fine = ui.input(|i| i.modifiers.shift);
+        let sens = if fine { 0.001 } else { 0.003 };
+        *mix = (*mix + dy * sens).clamp(0.0, 1.0);
         changed = true;
     }
 

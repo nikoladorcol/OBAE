@@ -123,6 +123,7 @@ Audition length `T` defaults to `2.0 s` and can be adjusted in `0.5 s` steps (`F
 - **Shift Whole Track:** Hold **`Cmd+Shift+Drag`** (macOS) or **`Ctrl+Shift+Drag`** (Windows) to slide all clips and automation on a track together.
 - **Track Vertical Resize:** Drag the divider line between tracks, or hold **`Option+Scroll`** (macOS) / **`Alt+Scroll`** (Windows) to zoom track heights. Double-click a divider (or click `Fit`) to reset heights evenly.
 - **Horizontal Zoom:** `↑` / `↓` (coarse), `Shift+↑` / `Shift+↓` (fine), `Cmd/Ctrl + Scroll`, or toolbar `Z+`, `Z-`, `Z Sel`, `Z All`.
+- **Waveform Visual Zoom:** Default `1×` (symmetric QEP-style waveform with dashed center axis & yellow `-9 dB` reference line); press **`X`** to toggle between `1×` and `2×`.
 
 ### Core Editing Operations
 - **Ripple Delete (`Backspace` / `Delete`):** Removes the selection and closes the gap with an automatic click-free micro-crossfade (configurable `0–2000 ms` in `Audio / Session`). Respects **`SYNC`** locks on synced tracks!
@@ -240,6 +241,7 @@ Applies identically to **real-time playback** AND **all offline Clip List / Mixd
 | Clip Corner Fade In/Out & Curve Bend | Drag top corners / Drag fade line `↑`/`↓` | Drag top corners / Drag fade line `↑`/`↓` |
 | Peak Normalize Dialog | `Q` | `Q` |
 | Horizontal Zoom Coarse / Fine | `↑`/`↓` / `⇧↑`/`⇧↓` | `↑`/`↓` / `Shift+↑`/`↓` |
+| Toggle Waveform Zoom `1×` ↔ `2×` | `X` | `X` |
 | Focus Track `1–6` / Sync All or `1–6` | `⌥1`..`6` / `⇧0`..`6` | `Alt+1`..`6` / `Shift+0`..`6` |
 | Snap On/Off / Mute Focused Track | `F8` (or `⌘K`) / `⌘M` | `F8` (or `Ctrl+K`) / `Ctrl+M` |
 | Copy Selection / Inverted → Clip List | `F9` (`⇧⌘C`) / `⇧F9` (`⌥⌘C`) | `F9` (`Shift+Ctrl+C`) / `Shift+F9` (`Alt+Ctrl+C`) |
