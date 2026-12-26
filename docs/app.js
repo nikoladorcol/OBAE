@@ -27,7 +27,38 @@
   const heroLbl = document.getElementById("hero-download-label");
   const heroMeta = document.getElementById("hero-release-meta");
   const navVer = document.getElementById("nav-version");
+  const showcaseVer = document.getElementById("showcase-version");
   const dlSub = document.getElementById("download-subtitle");
+
+  // Full-resolution screenshot lightbox
+  const lightbox = document.getElementById("screenshot-lightbox");
+  const triggerBtn = document.getElementById("screenshot-trigger");
+  const zoomBtn = document.getElementById("screenshot-zoom-btn");
+  const closeBtn = document.getElementById("lightbox-close");
+
+  function openLightbox() {
+    if (!lightbox) return;
+    lightbox.hidden = false;
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeLightbox() {
+    if (!lightbox || lightbox.hidden) return;
+    lightbox.hidden = true;
+    document.body.style.overflow = "";
+  }
+
+  if (triggerBtn) triggerBtn.addEventListener("click", openLightbox);
+  if (zoomBtn) zoomBtn.addEventListener("click", openLightbox);
+  if (closeBtn) closeBtn.addEventListener("click", closeLightbox);
+  if (lightbox) {
+    lightbox.addEventListener("click", (e) => {
+      if (e.target === lightbox) closeLightbox();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeLightbox();
+  });
 
   const dlMac = document.getElementById("dl-mac");
   const dlWin = document.getElementById("dl-win");
@@ -61,6 +92,9 @@
 
       if (tag && navVer) {
         navVer.textContent = tag;
+      }
+      if (tag && showcaseVer) {
+        showcaseVer.textContent = `TinyDAW ${tag.replace(/^v/i, "")}`;
       }
 
       if (macAsset && dlMac) {

@@ -20,8 +20,9 @@
     property="og:description"
     content="Free &amp; open-source 1–16 track audio workstation built in Rust. Instant launch, built-in system loopback, per-clip FX, and classic three-cursor broadcast speed."
   />
-  <meta property="og:image" content="https://tinydaw.com/assets/tinydaw-icon.png" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="https://tinydaw.com/assets/tinydaw-screenshot.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://tinydaw.com/assets/tinydaw-screenshot.jpg" />
   <meta name="twitter:title" content="TinyDAW — Fast, Standalone Multi-Track Audio Workstation" />
   <meta
     name="twitter:description"
@@ -128,189 +129,66 @@
           </p>
         </div>
 
-        <!-- Authentic Dark-Studio TinyDAW Workspace Preview -->
-        <div class="daw-mockup" role="img" aria-label="TinyDAW dark-studio multi-track interface preview">
-          <div class="daw-mockup__chrome">
-            <div class="daw-mockup__dots">
+        <!-- Real TinyDAW Multi-Track Workspace Screenshot -->
+        <figure class="daw-showcase">
+          <div class="daw-showcase__chrome">
+            <div class="daw-showcase__dots" aria-hidden="true">
               <span></span><span></span><span></span>
             </div>
-            <div class="daw-mockup__title">TinyDAW — Studio_Interview.tdaw</div>
-            <div class="daw-mockup__badge">TinyDAW 1.0</div>
+            <div class="daw-showcase__title">TinyDAW — Multi-Track Broadcast Workspace</div>
+            <button
+              type="button"
+              id="screenshot-zoom-btn"
+              class="daw-showcase__zoom"
+              aria-label="Inspect full-resolution TinyDAW screenshot"
+            >
+              <span id="showcase-version">TinyDAW 1.0.5</span>
+              <span class="daw-showcase__zoom-hint">⤢ Zoom</span>
+            </button>
           </div>
 
-          <!-- Top Three-Cursor Clocks & Transport -->
-          <div class="daw-deck">
-            <div class="clocks">
-              <div class="clock clock--start">
-                <span class="clock__lbl">START</span>
-                <span class="clock__val">00:01:14<sup>32</sup></span>
-              </div>
-              <div class="clock clock--len">
-                <span class="clock__lbl">LENGTH</span>
-                <span class="clock__val">00:00:18<sup>50</sup></span>
-              </div>
-              <div class="clock clock--end">
-                <span class="clock__lbl">END</span>
-                <span class="clock__val">00:01:32<sup>82</sup></span>
-              </div>
-              <div class="clock clock--play">
-                <span class="clock__lbl">PLAYHEAD</span>
-                <span class="clock__val">00:01:21<sup>08</sup></span>
-              </div>
-            </div>
+          <button
+            type="button"
+            id="screenshot-trigger"
+            class="daw-showcase__frame"
+            aria-label="Open full-resolution TinyDAW screenshot"
+          >
+            <img
+              src="assets/tinydaw-screenshot.jpg"
+              alt="TinyDAW 1.0.5 dark-studio multi-track audio editing interface showing symmetric waveforms, Clip FX, 4-point volume automation, STEREO OUT minimap, vertical PPM meter, and Clip List"
+              width="2000"
+              height="1258"
+              class="daw-showcase__img"
+              decoding="async"
+              fetchpriority="high"
+            />
+          </button>
+        </figure>
 
-            <div class="transport">
-              <span class="tbtn tbtn--play">▶ PLAY</span>
-              <span class="tbtn">■ STOP</span>
-              <span class="tbtn tbtn--rec">● ARM REC</span>
-              <span class="tbtn tbtn--active">▶| FOLLOW</span>
-              <span class="tbtn">LOOP</span>
-              <span class="tbtn">SNAP</span>
-            </div>
-          </div>
-
-          <!-- Timeline Body: Track Headers + Waveforms + PPM Meter -->
-          <div class="daw-body">
-            <div class="daw-tracks">
-              <!-- Track 1 -->
-              <div class="daw-row">
-                <div class="daw-hdr daw-hdr--focused">
-                  <div class="daw-hdr__top">
-                    <span class="daw-hdr__name">1  Host Mic</span>
-                    <span class="daw-hdr__in">MO • In 1</span>
-                  </div>
-                  <div class="daw-hdr__fx">
-                    <span class="chip chip--cyan">EQ</span>
-                    <span class="chip chip--amber">CMP</span>
-                    <span class="chip">SLM</span>
-                    <span class="chip chip--red">LIM</span>
-                  </div>
-                  <div class="daw-hdr__ctrl">
-                    <span class="tchip">R</span>
-                    <span class="tchip">M</span>
-                    <span class="tchip">S</span>
-                    <span class="fader"><span class="fader__fill" style="width:74%"></span></span>
-                    <span class="db">0.0 dB</span>
-                  </div>
-                </div>
-                <div class="daw-lane">
-                  <div class="sel-overlay" style="left:28%; width:32%;"></div>
-                  <div class="clip clip--blue" style="left:3%; width:88%;">
-                    <div class="clip__hdr">
-                      <span>Host_Intro_Take02.wav</span>
-                      <span class="fx-pill fx-pill--on">FX</span>
-                    </div>
-                    <svg class="wave" viewBox="0 0 600 54" preserveAspectRatio="none" aria-hidden="true">
-                      <path d="M0,27 L12,24 18,30 24,14 30,42 36,10 42,46 48,18 54,36 60,22 68,29 74,12 80,44 86,8 92,48 98,16 106,38 112,20 120,34 128,11 134,43 142,15 148,40 156,23 166,28 176,12 184,45 192,7 200,49 208,15 216,39 224,18 232,35 242,24 252,30 264,11 272,45 280,9 288,47 296,17 304,37 314,22 324,33 336,14 344,41 354,10 362,45 372,19 382,36 394,25 406,29 418,13 428,43 438,8 448,48 458,17 468,38 480,22 492,34 504,15 514,41 524,12 534,44 546,20 558,34 572,25 588,27 600,27" fill="none" stroke="#68d1ff" stroke-width="1.6" />
-                      <!-- Automation Curve -->
-                      <polyline points="0,24 170,24 220,16 360,16 405,24 600,24" fill="none" stroke="#38bef8" stroke-width="1.5" stroke-dasharray="0" />
-                      <circle cx="170" cy="24" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
-                      <circle cx="220" cy="16" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
-                      <circle cx="360" cy="16" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
-                      <circle cx="405" cy="24" r="3.5" fill="#fde047" stroke="#0b0f16" stroke-width="1" />
-                    </svg>
-                  </div>
-                  <div class="playhead-line" style="left:45%;"></div>
-                </div>
-              </div>
-
-              <!-- Track 2 -->
-              <div class="daw-row">
-                <div class="daw-hdr">
-                  <div class="daw-hdr__top">
-                    <span class="daw-hdr__name">2  Guest Loopback</span>
-                    <span class="daw-hdr__in daw-hdr__in--lb">ST • Loopback</span>
-                  </div>
-                  <div class="daw-hdr__fx">
-                    <span class="chip chip--cyan">EQ</span>
-                    <span class="chip">CMP</span>
-                    <span class="chip chip--green">SLM</span>
-                    <span class="chip">LIM</span>
-                  </div>
-                  <div class="daw-hdr__ctrl">
-                    <span class="tchip tchip--arm">R</span>
-                    <span class="tchip">M</span>
-                    <span class="tchip">S</span>
-                    <span class="fader"><span class="fader__fill" style="width:68%"></span></span>
-                    <span class="db">-1.5 dB</span>
-                  </div>
-                </div>
-                <div class="daw-lane">
-                  <div class="sel-overlay" style="left:28%; width:32%;"></div>
-                  <div class="clip clip--mint" style="left:20%; width:64%;">
-                    <div class="clip__hdr">
-                      <span><em class="gbadge">G1</em> Guest_Call_Stereo.wav</span>
-                      <span class="fx-pill">FX</span>
-                    </div>
-                    <svg class="wave" viewBox="0 0 600 54" preserveAspectRatio="none" aria-hidden="true">
-                      <path d="M0,27 L18,22 26,33 36,15 46,40 56,12 66,43 78,20 90,34 102,16 114,39 126,11 138,44 152,19 166,35 180,23 196,31 210,14 224,42 238,10 252,45 266,18 282,37 298,21 314,34 330,13 346,41 362,17 378,38 394,22 412,33 428,15 446,40 462,11 478,44 494,19 512,35 530,24 550,29 576,26 600,27" fill="none" stroke="#5eead4" stroke-width="1.6" />
-                    </svg>
-                  </div>
-                  <div class="playhead-line" style="left:45%;"></div>
-                </div>
-              </div>
-
-              <!-- Track 3 -->
-              <div class="daw-row">
-                <div class="daw-hdr">
-                  <div class="daw-hdr__top">
-                    <span class="daw-hdr__name">3  Music Bed</span>
-                    <span class="daw-hdr__in">ST • In 3-4</span>
-                  </div>
-                  <div class="daw-hdr__fx">
-                    <span class="chip">EQ</span>
-                    <span class="chip">CMP</span>
-                    <span class="chip chip--purple">RVB</span>
-                    <span class="chip chip--teal">DLY</span>
-                  </div>
-                  <div class="daw-hdr__ctrl">
-                    <span class="tchip">R</span>
-                    <span class="tchip">M</span>
-                    <span class="tchip">S</span>
-                    <span class="fader"><span class="fader__fill" style="width:46%"></span></span>
-                    <span class="db">-9.0 dB</span>
-                  </div>
-                </div>
-                <div class="daw-lane">
-                  <div class="sel-overlay" style="left:28%; width:32%;"></div>
-                  <div class="clip clip--amber" style="left:6%; width:42%;">
-                    <div class="clip__hdr">
-                      <span><em class="gbadge">G1</em> Show_Theme_Bed.wav</span>
-                      <span class="fx-pill fx-pill--on">FX</span>
-                    </div>
-                    <svg class="wave" viewBox="0 0 400 54" preserveAspectRatio="none" aria-hidden="true">
-                      <path d="M0,27 L16,25 32,20 48,34 64,17 80,38 96,19 112,36 128,16 144,39 160,18 176,37 192,15 208,40 224,18 240,36 256,19 272,35 288,21 304,33 320,22 336,31 352,24 368,29 384,26 400,27" fill="none" stroke="#fbbf24" stroke-width="1.6" />
-                    </svg>
-                  </div>
-                  <div class="playhead-line" style="left:45%;"></div>
-                </div>
-              </div>
-
-              <!-- STEREO OUT strip -->
-              <div class="daw-stereo-out">
-                <div class="daw-so-left">
-                  <span class="so-label">STEREO OUT</span>
-                  <span class="chip chip--cyan">EQ</span>
-                  <span class="chip chip--amber">CMP</span>
-                  <span class="chip chip--red">LIM -1dB</span>
-                </div>
-                <div class="daw-minimap">
-                  <div class="minimap__bar" style="left:4%; width:82%;"></div>
-                  <div class="minimap__view" style="left:10%; width:56%;"></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Unified PPM Meter -->
-            <aside class="daw-meter" aria-hidden="true">
-              <div class="meter-led">-3.2</div>
-              <div class="meter-bars">
-                <div class="meter-col"><span style="height:76%"></span></div>
-                <div class="meter-col"><span style="height:72%"></span></div>
-              </div>
-              <div class="meter-mode">OUT</div>
-            </aside>
-          </div>
+        <!-- Full-Resolution Screenshot Lightbox -->
+        <div
+          id="screenshot-lightbox"
+          class="daw-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full-resolution TinyDAW screenshot"
+          hidden
+        >
+          <button
+            type="button"
+            id="lightbox-close"
+            class="daw-lightbox__close"
+            aria-label="Close full-resolution preview"
+          >
+            ✕ Close (Esc)
+          </button>
+          <img
+            src="assets/tinydaw-screenshot.jpg"
+            alt="TinyDAW 1.0.5 full-resolution workspace screenshot"
+            width="2000"
+            height="1258"
+            class="daw-lightbox__img"
+          />
         </div>
       </div>
     </section>
